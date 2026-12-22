@@ -17,6 +17,7 @@ import {
   buildSunPeakTopology,
   SUNPEAK_RUN_BLUEPRINTS,
 } from '../src/services/demoSeeder';
+import { fmtNum, fmtUsd, safeNumber } from '../src/frontend/utils/format';
 import { IncidentTopology, ParsedConfluenceRecord } from '../src/types/graph';
 
 function makeRecord(
@@ -80,6 +81,7 @@ describe('LotLens Algorithmic Engine — Tri-State DAG Propagation', () => {
     expect(result.metrics.totalRecordsCount).toBe(4);
 
     // USD financial KPIs at $1.25 / bottle
+    expect(result.unitRecallCostUsd).toBe(1.25);
     expect(result.metrics.confirmedRecallCostUsd).toBe(3750);
     expect(result.metrics.avoidableRecallCostUsd).toBe(8125);
     expect(result.metrics.alreadySavedCostUsd).toBe(3125);
@@ -439,5 +441,43 @@ describe('Confluence Storage Format Parser & Safety Edge Cases', () => {
       res.palletEvaluations.find((p) => p.node.id === 'PAL-03')?.status
     ).toBe('UNCERTAIN');
     expect(res.recordReadErrors).toHaveLength(1);
+  });
+
+  it('migrates legacy v1 KVS topologies (unitRecallCostEur, missing decisions) without NaN or null crashes', () => {
+    const { topology, records } = buildBaselineScenario();
+    // Simulate a persisted v1 topology where unitRecallCostEur existed instead of unitRecallCostUsd
+    const legacyTopology = {
+      ...topology,
+      schemaVersion: 1,
+      unitRecallCostUsd: undefined,
+      unitRecallCostEur: 1.25,
+      decisions: undefined,
+    } as unknown as IncidentTopology;
+
+    const result = analyzeInvestigation({ topology: legacyTopology, parsedRecords: records });
+
+    expect(Number.isFinite(result.metrics.confirmedRecallCostUsd)).toBe(true);
+    expect(Number.isFinite(result.metrics.avoidableRecallCostUsd)).toBe(true);
+    expect(Number.isFinite(result.metrics.alreadySavedCostUsd)).toBe(true);
+    expect(Number.isFinite(result.metrics.blanketRecallCostUsd)).toBe(true);
+    expect(result.unitRecallCostUsd).toBe(1.25);
+    expect(result.metrics.confirmedRecallCostUsd).toBe(3750);
+    expect(result.metrics.blanketRecallCostUsd).toBe(15000);
+    expect(result.decisions).toEqual([]);
+
+    for (const ev of result.rankedEvidence) {
+      expect(Number.isFinite(ev.maxAvoidableRecallCostUsd)).toBe(true);
+      for (const br of ev.branches) {
+        expect(Number.isFinite(br.avoidedRecallCostUsd)).toBe(true);
+      }
+    }
+
+    // Null-safe UI formatters never throw on null/undefined/NaN
+    expect(safeNumber(null, 1.25)).toBe(1.25);
+    expect(fmtNum(null)).toBe('0');
+    expect(fmtNum(undefined)).toBe('0');
+    expect(fmtNum(Number.NaN)).toBe('0');
+    expect(fmtUsd(null)).toBe('$0');
+    expect(fmtUsd(8125)).toBe('$8,125');
   });
 });

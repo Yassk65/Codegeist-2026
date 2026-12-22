@@ -54,12 +54,56 @@ function buildSummaryFromTopology(
   };
 }
 
+function finiteOrUndefined(val: unknown): number | undefined {
+  return typeof val === 'number' && Number.isFinite(val) ? val : undefined;
+}
+
 export async function listIncidentSummaries(): Promise<IncidentIndexRecord> {
   const index = await kvs.get<IncidentIndexRecord>(INDEX_KEY);
   if (!index || !Array.isArray(index.incidents)) {
     return { incidents: [] };
   }
-  return index;
+  return {
+    activeIssueKey: index.activeIssueKey,
+    incidents: index.incidents.map((item) => ({
+      ...item,
+      totalBottles: finiteOrUndefined(item.totalBottles) ?? 0,
+      missingEvidenceCount: finiteOrUndefined(item.missingEvidenceCount),
+      uncertainBottles: finiteOrUndefined(item.uncertainBottles),
+      confirmedBottles: finiteOrUndefined(item.confirmedBottles),
+      clearedBottles: finiteOrUndefined(item.clearedBottles),
+    })),
+  };
+}
+
+type LegacyTopologyShape = IncidentTopology & {
+  unitRecallCostEur?: number;
+};
+
+/**
+ * Automatically migrates legacy v1 stored topologies (e.g. `unitRecallCostEur`, missing `decisions`)
+ * to the current v2 USD schema so existing Forge KVS entries never produce NaN/null values.
+ */
+export function normalizeStoredTopology(stored: IncidentTopology): IncidentTopology {
+  const raw = stored as LegacyTopologyShape;
+  const resolvedUnitCost =
+    typeof raw.unitRecallCostUsd === 'number' && Number.isFinite(raw.unitRecallCostUsd) && raw.unitRecallCostUsd > 0
+      ? raw.unitRecallCostUsd
+      : typeof raw.unitRecallCostEur === 'number' && Number.isFinite(raw.unitRecallCostEur) && raw.unitRecallCostEur > 0
+        ? raw.unitRecallCostEur
+        : 1.25;
+
+  return {
+    ...raw,
+    schemaVersion: 2,
+    unitRecallCostUsd: resolvedUnitCost,
+    currency: raw.currency === 'USD' ? 'USD' : 'USD',
+    clearedLotCodes: Array.isArray(raw.clearedLotCodes) ? raw.clearedLotCodes : ['B16'],
+    nodes: Array.isArray(raw.nodes) ? raw.nodes : [],
+    edges: Array.isArray(raw.edges) ? raw.edges : [],
+    verificationTasks: raw.verificationTasks ?? {},
+    decisions: Array.isArray(raw.decisions) ? raw.decisions : [],
+  };
 }
 
 export async function getIncidentTopology(issueKey: string): Promise<IncidentTopology | null> {
@@ -68,7 +112,7 @@ export async function getIncidentTopology(issueKey: string): Promise<IncidentTop
     return null;
   }
   const topology = await kvs.get<IncidentTopology>(incidentKey(normalized));
-  return topology ?? null;
+  return topology ? normalizeStoredTopology(topology) : null;
 }
 
 export async function getActiveIncidentTopology(): Promise<IncidentTopology | null> {

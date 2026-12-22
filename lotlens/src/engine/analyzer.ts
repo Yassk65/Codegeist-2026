@@ -41,10 +41,11 @@ export function analyzeInvestigation(input: AnalyzeInvestigationInput): Investig
   const propagation = propagateGraph(topology, recordsByNodeId);
   const rankedRaw = rankMissingEvidence(topology, recordsByNodeId, propagation);
 
+  const verificationTasks = topology.verificationTasks ?? {};
   const rankedEvidence = rankedRaw.map((item) => ({
     ...item,
     owner: ownersByEvidenceId[item.evidenceId],
-    verificationTask: topology.verificationTasks[item.evidenceId],
+    verificationTask: verificationTasks[item.evidenceId],
   }));
 
   const rawLotEvaluations = propagation.evaluations.filter(
@@ -58,6 +59,16 @@ export function analyzeInvestigation(input: AnalyzeInvestigationInput): Investig
   );
 
   const m = propagation.metrics;
+  const legacyCost = (topology as IncidentTopology & { unitRecallCostEur?: number })
+    .unitRecallCostEur;
+  const resolvedUnitCost =
+    typeof topology.unitRecallCostUsd === 'number' &&
+    Number.isFinite(topology.unitRecallCostUsd) &&
+    topology.unitRecallCostUsd > 0
+      ? topology.unitRecallCostUsd
+      : typeof legacyCost === 'number' && Number.isFinite(legacyCost) && legacyCost > 0
+        ? legacyCost
+        : 1.25;
   const fmt = (n: number) => n.toLocaleString('en-US');
   const fmtUsd = (n: number) =>
     `$${n.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
@@ -74,9 +85,9 @@ export function analyzeInvestigation(input: AnalyzeInvestigationInput): Investig
     productName: topology.productName,
     supplierName: topology.supplierName,
     defectiveLotCode: topology.defectiveLotCode,
-    clearedLotCodes: topology.clearedLotCodes,
-    unitRecallCostUsd: topology.unitRecallCostUsd,
-    currency: topology.currency,
+    clearedLotCodes: Array.isArray(topology.clearedLotCodes) ? topology.clearedLotCodes : ['B16'],
+    unitRecallCostUsd: resolvedUnitCost,
+    currency: topology.currency ?? 'USD',
     confluenceSpaceName: topology.confluenceSpaceName,
     isCustom: topology.isCustom,
     analyzedAt,

@@ -13,6 +13,7 @@ import {
   xcss,
 } from '@forge/react';
 import { GraphEdge, LotStatus, NodeEvaluation } from '../../types/graph';
+import { fmtNum } from '../utils/format';
 
 interface LineageGraphViewProps {
   rawLotEvaluations: NodeEvaluation[];
@@ -189,7 +190,7 @@ export const LineageGraphView: React.FC<LineageGraphViewProps> = ({
                     <Text size="small" color="color.text.subtle">
                       Outputs:{' '}
                       {outEdges
-                        .map((e) => `${e.to} (${e.quantity.toLocaleString('en-US')} btl)`)
+                        .map((e) => `${e.to} (${fmtNum(e.quantity)} btl)`)
                         .join(' · ')}
                     </Text>
                     {pageUrl && (
@@ -232,7 +233,7 @@ export const LineageGraphView: React.FC<LineageGraphViewProps> = ({
                       {statusLozenge(ev.status)}
                     </Inline>
                     <Text size="small" weight="semibold">
-                      {ev.node.quantity.toLocaleString('en-US')} bottles · {ev.node.urgency ?? 'LOW'}
+                      {fmtNum(ev.node.quantity)} bottles · {ev.node.urgency ?? 'LOW'}
                     </Text>
                     <Text size="small" color="color.text.subtle">
                       {ev.node.destination ?? 'Warehouse'}
@@ -240,7 +241,7 @@ export const LineageGraphView: React.FC<LineageGraphViewProps> = ({
                     <Text size="small" color="color.text.subtlest">
                       Sources:{' '}
                       {inEdges
-                        .map((e) => `${e.from} (${e.quantity.toLocaleString('en-US')})`)
+                        .map((e) => `${e.from} (${fmtNum(e.quantity)})`)
                         .join(' + ')}
                     </Text>
                   </Stack>

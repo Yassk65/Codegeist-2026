@@ -23,6 +23,7 @@ import {
   RankedMissingEvidence,
   UrgencyLevel,
 } from '../../types/graph';
+import { fmtNum, fmtUsd, safeNumber } from '../utils/format';
 
 interface EvidenceRankListProps {
   rankedEvidence: RankedMissingEvidence[];
@@ -81,10 +82,6 @@ function ownerSourceLabel(source: OwnerSource): {
     default:
       return { label: 'Shift Log Hint', appearance: 'default' };
   }
-}
-
-function fmtUsd(amount: number): string {
-  return `$${amount.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
 }
 
 export const EvidenceRankList: React.FC<EvidenceRankListProps> = ({
@@ -148,7 +145,7 @@ export const EvidenceRankList: React.FC<EvidenceRankListProps> = ({
                       VOI Score
                     </Text>
                     <Badge appearance="primary" max={false}>
-                      {ev.voiScore}
+                      {safeNumber(ev.voiScore)}
                     </Badge>
                   </Inline>
                 </Inline>
@@ -179,15 +176,15 @@ export const EvidenceRankList: React.FC<EvidenceRankListProps> = ({
                   {clearedBranch && (
                     <Text size="small">
                       • If <Code>{clearedBranch.candidateLotCode}</Code> (clean):{' '}
-                      {clearedBranch.newlyClearedBottles.toLocaleString('en-US')} bottles cleared
+                      {fmtNum(clearedBranch.newlyClearedBottles)} bottles cleared
                       from recall ({fmtUsd(clearedBranch.avoidedRecallCostUsd)} saved).
                     </Text>
                   )}
                   {defectBranch && (
                     <Text size="small">
                       • If <Code>{defectBranch.candidateLotCode}</Code> (defective):{' '}
-                      {defectBranch.newlyConfirmedBottles.toLocaleString('en-US')} bottles
-                      immediately confirmed contaminated ({defectBranch.resolvedBottles.toLocaleString('en-US')}{' '}
+                      {fmtNum(defectBranch.newlyConfirmedBottles)} bottles
+                      immediately confirmed contaminated ({fmtNum(defectBranch.resolvedBottles)}{' '}
                       btl removed from uncertainty).
                     </Text>
                   )}

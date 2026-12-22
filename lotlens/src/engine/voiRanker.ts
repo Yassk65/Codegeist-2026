@@ -42,6 +42,17 @@ function fmtUsd(amount: number): string {
   return `$${amount.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
 }
 
+function resolveUnitCost(topology: IncidentTopology): number {
+  const legacyCost = (topology as { unitRecallCostEur?: number }).unitRecallCostEur;
+  if (typeof topology.unitRecallCostUsd === 'number' && Number.isFinite(topology.unitRecallCostUsd)) {
+    return topology.unitRecallCostUsd;
+  }
+  if (typeof legacyCost === 'number' && Number.isFinite(legacyCost)) {
+    return legacyCost;
+  }
+  return 1.25;
+}
+
 /**
  * Evaluates a single counterfactual hypothesis for one missing evidence node
  * against a baseline propagation output.
@@ -108,7 +119,7 @@ function evaluateBranch(
     resolvedBottles,
     newlyConfirmedBottles,
     newlyClearedBottles,
-    avoidedRecallCostUsd: roundCurrency(newlyClearedBottles * topology.unitRecallCostUsd),
+    avoidedRecallCostUsd: roundCurrency(newlyClearedBottles * resolveUnitCost(topology)),
     remainingUncertainBottles: simulated.metrics.uncertainBottles,
     urgencyWeightedReduction: Math.round(urgencyWeightedReduction),
     impactedPallets,
@@ -346,7 +357,7 @@ export function simulateSingleResolution(
   const deltaClearedBottles =
     simulated.metrics.clearedBottles - baseline.metrics.clearedBottles;
   const avoidedRecallCostDeltaUsd = roundCurrency(
-    deltaClearedBottles * topology.unitRecallCostUsd
+    deltaClearedBottles * resolveUnitCost(topology)
   );
 
   const transitionSummary =

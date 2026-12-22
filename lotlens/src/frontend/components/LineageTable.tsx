@@ -21,6 +21,7 @@ import {
   UrgencyLevel,
 } from '../../types/graph';
 import { LineageGraphView } from './LineageGraphView';
+import { fmtNum, safeNumber } from '../utils/format';
 
 interface LineageTableProps {
   rawLotEvaluations: NodeEvaluation[];
@@ -124,8 +125,8 @@ export const LineageTable: React.FC<LineageTableProps> = ({
         content: statusLozenge(ev.status),
       },
       {
-        key: ev.node.quantity,
-        content: <Text>{ev.node.quantity.toLocaleString('en-US')} btl</Text>,
+        key: safeNumber(ev.node.quantity),
+        content: <Text>{fmtNum(ev.node.quantity)} btl</Text>,
       },
       {
         key: ev.node.urgency ?? 'LOW',
@@ -199,8 +200,8 @@ export const LineageTable: React.FC<LineageTableProps> = ({
           ),
         },
         {
-          key: ev.node.quantity,
-          content: <Text>{ev.node.quantity.toLocaleString('en-US')} btl</Text>,
+          key: safeNumber(ev.node.quantity),
+          content: <Text>{fmtNum(ev.node.quantity)} btl</Text>,
         },
         {
           key: ev.downstreamIds.join(','),

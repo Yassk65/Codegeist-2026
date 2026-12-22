@@ -35,6 +35,7 @@ import { LineageTable } from './components/LineageTable';
 import { WhatIfSimulator } from './components/WhatIfSimulator';
 import { DecisionSignOff } from './components/DecisionSignOff';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { fmtNum } from './utils/format';
 
 interface IssueInvestigationPayload {
   configured: boolean;
@@ -110,7 +111,7 @@ const IssuePanelApp: React.FC = () => {
             showFlag({
               id: `lotlens-refresh-${Date.now()}`,
               title: 'Production graph re-analyzed live',
-              description: `${res.investigation.metrics.completeRecordsCount}/${res.investigation.metrics.totalRecordsCount} Confluence logs complete · ${res.investigation.metrics.uncertainBottles.toLocaleString('en-US')} uncertain btl.`,
+              description: `${fmtNum(res.investigation.metrics.completeRecordsCount)}/${fmtNum(res.investigation.metrics.totalRecordsCount)} Confluence logs complete · ${fmtNum(res.investigation.metrics.uncertainBottles)} uncertain btl.`,
               type: 'success',
               isAutoDismiss: true,
             });
@@ -400,7 +401,7 @@ const IssuePanelApp: React.FC = () => {
           </Tab>
           <Tab>What-If Simulator</Tab>
           <Tab>
-            Decision Sign-Off ({investigation.decisions.length})
+            Decision Sign-Off ({(investigation.decisions ?? []).length})
           </Tab>
         </TabList>
 

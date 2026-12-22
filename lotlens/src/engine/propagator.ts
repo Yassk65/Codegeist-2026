@@ -370,7 +370,13 @@ export function computeScopeMetrics(
 
   const totalBottles = confirmedBottles + uncertainBottles + clearedBottles;
   const totalPallets = pallets.length;
-  const unitCost = topology.unitRecallCostUsd;
+  const legacyCost = (topology as { unitRecallCostEur?: number }).unitRecallCostEur;
+  const unitCost =
+    typeof topology.unitRecallCostUsd === 'number' && Number.isFinite(topology.unitRecallCostUsd)
+      ? topology.unitRecallCostUsd
+      : typeof legacyCost === 'number' && Number.isFinite(legacyCost)
+        ? legacyCost
+        : 1.25;
   const missingEvidenceCount = runs.filter((r) => Boolean(r.missingEvidenceId)).length;
   const totalRecordsCount = runs.length;
   const completeRecordsCount = totalRecordsCount - missingEvidenceCount;

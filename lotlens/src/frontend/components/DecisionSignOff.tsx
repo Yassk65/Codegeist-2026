@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { invoke, showFlag } from '@forge/bridge';
 import {
   Box,
@@ -22,6 +22,7 @@ import {
   QualityDecisionRecord,
   QualityDecisionType,
 } from '../../types/graph';
+import { fmtNum, fmtUsd, safeNumber } from '../utils/format';
 
 interface DecisionSignOffProps {
   investigation: InvestigationResult;
@@ -78,16 +79,12 @@ function decisionLozengeAppearance(
   return 'moved';
 }
 
-function fmtUsd(amount: number): string {
-  return `$${amount.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
-}
-
 export const DecisionSignOff: React.FC<DecisionSignOffProps> = ({
   investigation,
   onInvestigationUpdated,
 }) => {
   const defaultDecision: QualityDecisionType =
-    investigation.metrics.missingEvidenceCount === 0
+    safeNumber(investigation.metrics?.missingEvidenceCount) === 0
       ? 'TARGETED_RECALL_APPROVED'
       : 'HOLD_FOR_VERIFICATION';
 
@@ -97,12 +94,27 @@ export const DecisionSignOff: React.FC<DecisionSignOffProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const [unitCostInput, setUnitCostInput] = useState<string>(
-    String(investigation.unitRecallCostUsd)
+    String(safeNumber(investigation.unitRecallCostUsd, 1.25))
   );
   const [isUpdatingCost, setIsUpdatingCost] = useState(false);
 
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    setUnitCostInput(String(safeNumber(investigation.unitRecallCostUsd, 1.25)));
+    setSelectedDecision(
+      safeNumber(investigation.metrics?.missingEvidenceCount) === 0
+        ? 'TARGETED_RECALL_APPROVED'
+        : 'HOLD_FOR_VERIFICATION'
+    );
+  }, [
+    investigation.incidentIssueKey,
+    investigation.unitRecallCostUsd,
+    investigation.metrics?.missingEvidenceCount,
+  ]);
+
+  const decisions = Array.isArray(investigation.decisions) ? investigation.decisions : [];
 
   const handleRecordDecision = async () => {
     setIsSubmitting(true);
@@ -273,13 +285,13 @@ export const DecisionSignOff: React.FC<DecisionSignOffProps> = ({
         </Stack>
       </Box>
 
-      {investigation.decisions.length > 0 && (
+      {decisions.length > 0 && (
         <Box xcss={cardStyle}>
           <Stack space="space.150">
             <Heading size="small">
-              Signed Decision Audit Trail ({investigation.decisions.length})
+              Signed Decision Audit Trail ({decisions.length})
             </Heading>
-            {investigation.decisions.map((dec) => (
+            {decisions.map((dec) => (
               <Box key={dec.id} xcss={historyItemStyle}>
                 <Stack space="space.075">
                   <Inline spread="space-between" alignBlock="center" shouldWrap>
@@ -287,16 +299,16 @@ export const DecisionSignOff: React.FC<DecisionSignOffProps> = ({
                       {dec.label}
                     </Lozenge>
                     <Text size="small" color="color.text.subtlest">
-                      {dec.decidedByName} · {dec.decidedAt.slice(0, 16).replace('T', ' ')} UTC
+                      {dec.decidedByName} · {(dec.decidedAt ?? '').slice(0, 16).replace('T', ' ')} UTC
                     </Text>
                   </Inline>
                   {dec.rationale && <Text size="small">{dec.rationale}</Text>}
                   <Text size="small" color="color.text.subtle">
-                    Snapshot: {dec.metricsSnapshot.confirmedBottles.toLocaleString('en-US')} confirmed (
-                    {fmtUsd(dec.metricsSnapshot.confirmedRecallCostUsd)}) ·{' '}
-                    {dec.metricsSnapshot.uncertainBottles.toLocaleString('en-US')} uncertain ·{' '}
-                    {dec.metricsSnapshot.clearedBottles.toLocaleString('en-US')} cleared (
-                    {fmtUsd(dec.metricsSnapshot.alreadySavedCostUsd)} saved)
+                    Snapshot: {fmtNum(dec.metricsSnapshot?.confirmedBottles)} confirmed (
+                    {fmtUsd(dec.metricsSnapshot?.confirmedRecallCostUsd)}) ·{' '}
+                    {fmtNum(dec.metricsSnapshot?.uncertainBottles)} uncertain ·{' '}
+                    {fmtNum(dec.metricsSnapshot?.clearedBottles)} cleared (
+                    {fmtUsd(dec.metricsSnapshot?.alreadySavedCostUsd)} saved)
                     {dec.jiraCommentId ? ' · Posted to Jira' : ''}
                   </Text>
                 </Stack>

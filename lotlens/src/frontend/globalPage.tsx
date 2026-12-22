@@ -44,6 +44,7 @@ import { WhatIfSimulator } from './components/WhatIfSimulator';
 import { DecisionSignOff } from './components/DecisionSignOff';
 import { CustomInvestigationBuilder } from './components/CustomInvestigationBuilder';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { fmtNum, safeNumber } from './utils/format';
 
 interface BootstrapResponse {
   projects: JiraProjectOption[];
@@ -107,6 +108,7 @@ const GlobalPageApp: React.FC = () => {
   const [isLoadingInvestigation, setIsLoadingInvestigation] = useState(false);
   const [isSeeding, setIsSeeding] = useState(false);
   const [creatingForId, setCreatingForId] = useState<string | null>(null);
+  const [deletingIssueKey, setDeletingIssueKey] = useState<string | null>(null);
   const [rovoAvailable, setRovoAvailable] = useState(false);
 
   const [projects, setProjects] = useState<JiraProjectOption[]>([]);
@@ -146,7 +148,7 @@ const GlobalPageApp: React.FC = () => {
           showFlag({
             id: `lotlens-global-refresh-${Date.now()}`,
             title: `Re-analyzed ${res.investigation.incidentIssueKey} live`,
-            description: `${res.investigation.metrics.completeRecordsCount}/${res.investigation.metrics.totalRecordsCount} Confluence logs complete.`,
+            description: `${fmtNum(res.investigation.metrics.completeRecordsCount)}/${fmtNum(res.investigation.metrics.totalRecordsCount)} Confluence logs complete.`,
             type: 'success',
             isAutoDismiss: true,
           });
@@ -283,6 +285,47 @@ const GlobalPageApp: React.FC = () => {
     }
   };
 
+  const handleDeleteIncident = async (issueKey: string) => {
+    setDeletingIssueKey(issueKey);
+    setErrorMessage(null);
+    try {
+      const updatedIndex = (await invoke<{
+        activeIssueKey?: string;
+        incidents: IncidentSummaryItem[];
+      }>('deleteIncident', { issueKey })) as {
+        activeIssueKey?: string;
+        incidents: IncidentSummaryItem[];
+      };
+
+      const remaining = Array.isArray(updatedIndex?.incidents) ? updatedIndex.incidents : [];
+      setIncidents(remaining);
+      setStatusNotice(
+        `Removed ${issueKey} from LotLens tracking (the Jira issue and Confluence pages remain untouched).`
+      );
+      showFlag({
+        id: `lotlens-delete-${Date.now()}`,
+        title: `Removed ${issueKey} from LotLens`,
+        description: 'Untracked from Forge Storage.',
+        type: 'success',
+        isAutoDismiss: true,
+      });
+
+      if (selectedIssueKey === issueKey) {
+        const nextKey = updatedIndex?.activeIssueKey ?? remaining[0]?.incidentIssueKey ?? '';
+        setSelectedIssueKey(nextKey);
+        if (nextKey) {
+          await fetchInvestigationByKey(nextKey, false);
+        } else {
+          setInvestigation(null);
+        }
+      }
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDeletingIssueKey(null);
+    }
+  };
+
   const handleOpenRovo = async () => {
     const prompt = investigation
       ? `Analyze quality incident ${investigation.incidentIssueKey} (${investigation.factoryName}, defective lot ${investigation.defectiveLotCode}), explain why the #1 missing proof ranks first by VOI, and identify its owner via Atlassian Teamwork Graph.`
@@ -361,26 +404,25 @@ const GlobalPageApp: React.FC = () => {
           content: <Lozenge appearance="removed">{inc.defectiveLotCode}</Lozenge>,
         },
         {
-          key: inc.totalBottles,
+          key: safeNumber(inc.totalBottles),
           content: (
             <Stack space="space.050">
               <Text size="small">
-                Total: {inc.totalBottles.toLocaleString('en-US')} btl
+                Total: {fmtNum(inc.totalBottles)} btl
               </Text>
-              {typeof inc.uncertainBottles === 'number' && (
+              {typeof inc.uncertainBottles === 'number' && Number.isFinite(inc.uncertainBottles) && (
                 <Text size="small" color="color.text.subtle">
-                  Confirmed: {(inc.confirmedBottles ?? 0).toLocaleString('en-US')} · Uncertain:{' '}
-                  {inc.uncertainBottles.toLocaleString('en-US')} · Cleared:{' '}
-                  {(inc.clearedBottles ?? 0).toLocaleString('en-US')}
+                  Confirmed: {fmtNum(inc.confirmedBottles)} · Uncertain:{' '}
+                  {fmtNum(inc.uncertainBottles)} · Cleared: {fmtNum(inc.clearedBottles)}
                 </Text>
               )}
             </Stack>
           ),
         },
         {
-          key: inc.missingEvidenceCount ?? 0,
+          key: safeNumber(inc.missingEvidenceCount),
           content:
-            typeof inc.missingEvidenceCount === 'number' ? (
+            typeof inc.missingEvidenceCount === 'number' && Number.isFinite(inc.missingEvidenceCount) ? (
               <Badge appearance={inc.missingEvidenceCount > 0 ? 'important' : 'added'} max={false}>
                 {inc.missingEvidenceCount}
               </Badge>
@@ -415,6 +457,14 @@ const GlobalPageApp: React.FC = () => {
               <LinkButton appearance="subtle" spacing="compact" href={jiraUrl} target="_blank">
                 Open Jira
               </LinkButton>
+              <LoadingButton
+                appearance="subtle"
+                spacing="compact"
+                isLoading={deletingIssueKey === inc.incidentIssueKey}
+                onClick={() => void handleDeleteIncident(inc.incidentIssueKey)}
+              >
+                Delete
+              </LoadingButton>
             </Inline>
           ),
         },

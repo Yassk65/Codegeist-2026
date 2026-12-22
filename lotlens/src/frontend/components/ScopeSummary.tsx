@@ -15,6 +15,7 @@ import {
   xcss,
 } from '@forge/react';
 import { InvestigationResult } from '../../types/graph';
+import { fmtNum, fmtUsd, safeNumber } from '../utils/format';
 
 interface ScopeSummaryProps {
   investigation: InvestigationResult;
@@ -82,14 +83,6 @@ const twgCardStyle = xcss({
   padding: 'space.150',
 });
 
-function formatNumber(n: number): string {
-  return n.toLocaleString('en-US');
-}
-
-function formatUsd(amount: number): string {
-  return `$${amount.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
-}
-
 export const ScopeSummary: React.FC<ScopeSummaryProps> = ({ investigation }) => {
   const { metrics, teamworkGraphContext } = investigation;
 
@@ -97,17 +90,17 @@ export const ScopeSummary: React.FC<ScopeSummaryProps> = ({ investigation }) => 
     {
       scope: 'Production Scope',
       status: 'Confirmed (Recall)',
-      bottles: metrics.confirmedBottles,
+      bottles: safeNumber(metrics.confirmedBottles),
     },
     {
       scope: 'Production Scope',
       status: 'Uncertain (Missing Proof)',
-      bottles: metrics.uncertainBottles,
+      bottles: safeNumber(metrics.uncertainBottles),
     },
     {
       scope: 'Production Scope',
       status: 'Cleared (Safe to Ship)',
-      bottles: metrics.clearedBottles,
+      bottles: safeNumber(metrics.clearedBottles),
     },
   ];
 
@@ -128,9 +121,9 @@ export const ScopeSummary: React.FC<ScopeSummaryProps> = ({ investigation }) => 
               </Text>
               <Lozenge appearance="removed">CONFIRMED</Lozenge>
             </Inline>
-            <Heading size="medium">{formatNumber(metrics.confirmedBottles)} btl</Heading>
+            <Heading size="medium">{fmtNum(metrics.confirmedBottles)} btl</Heading>
             <Text size="small" color="color.text.subtle">
-              {metrics.confirmedPallets} pallet(s) · Recall cost: {formatUsd(metrics.confirmedRecallCostUsd)}
+              {fmtNum(metrics.confirmedPallets)} pallet(s) · Recall cost: {fmtUsd(metrics.confirmedRecallCostUsd)}
             </Text>
           </Stack>
         </Box>
@@ -143,9 +136,9 @@ export const ScopeSummary: React.FC<ScopeSummaryProps> = ({ investigation }) => 
               </Text>
               <Lozenge appearance="moved">UNCERTAIN</Lozenge>
             </Inline>
-            <Heading size="medium">{formatNumber(metrics.uncertainBottles)} btl</Heading>
+            <Heading size="medium">{fmtNum(metrics.uncertainBottles)} btl</Heading>
             <Text size="small" color="color.text.subtle">
-              {metrics.uncertainPallets} pallet(s) · {metrics.uncertaintyRatioPct}% of total batch
+              {fmtNum(metrics.uncertainPallets)} pallet(s) · {safeNumber(metrics.uncertaintyRatioPct)}% of total batch
             </Text>
           </Stack>
         </Box>
@@ -158,9 +151,9 @@ export const ScopeSummary: React.FC<ScopeSummaryProps> = ({ investigation }) => 
               </Text>
               <Lozenge appearance="success">CLEARED</Lozenge>
             </Inline>
-            <Heading size="medium">{formatNumber(metrics.clearedBottles)} btl</Heading>
+            <Heading size="medium">{fmtNum(metrics.clearedBottles)} btl</Heading>
             <Text size="small" color="color.text.subtle">
-              {metrics.clearedPallets} pallet(s) · Already saved: {formatUsd(metrics.alreadySavedCostUsd)}
+              {fmtNum(metrics.clearedPallets)} pallet(s) · Already saved: {fmtUsd(metrics.alreadySavedCostUsd)}
             </Text>
           </Stack>
         </Box>
@@ -172,12 +165,12 @@ export const ScopeSummary: React.FC<ScopeSummaryProps> = ({ investigation }) => 
                 Avoidable Exposure
               </Text>
               <Lozenge appearance="inprogress">
-                {metrics.completeRecordsCount}/{metrics.totalRecordsCount} logs
+                {fmtNum(metrics.completeRecordsCount)}/{fmtNum(metrics.totalRecordsCount)} logs
               </Lozenge>
             </Inline>
-            <Heading size="medium">{formatUsd(metrics.avoidableRecallCostUsd)}</Heading>
+            <Heading size="medium">{fmtUsd(metrics.avoidableRecallCostUsd)}</Heading>
             <Text size="small" color="color.text.subtle">
-              Blanket recall ({formatNumber(metrics.totalBottles)} btl): {formatUsd(metrics.blanketRecallCostUsd)}
+              Blanket recall ({fmtNum(metrics.totalBottles)} btl): {fmtUsd(metrics.blanketRecallCostUsd)}
             </Text>
           </Stack>
         </Box>
@@ -187,10 +180,10 @@ export const ScopeSummary: React.FC<ScopeSummaryProps> = ({ investigation }) => 
         <Stack space="space.100">
           <Inline spread="space-between" alignBlock="center" shouldWrap>
             <Text weight="semibold" size="small">
-              Recall Scope Breakdown ({formatNumber(metrics.totalBottles)} bottles — Defective Lot {investigation.defectiveLotCode})
+              Recall Scope Breakdown ({fmtNum(metrics.totalBottles)} bottles — Defective Lot {investigation.defectiveLotCode})
             </Text>
             <Text size="small" color="color.text.subtlest">
-              Unit recall cost: {formatUsd(investigation.unitRecallCostUsd)} / bottle
+              Unit recall cost: {fmtUsd(investigation.unitRecallCostUsd, 1.25)} / bottle
             </Text>
           </Inline>
           <HorizontalStackBarChart

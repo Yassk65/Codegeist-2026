@@ -21,6 +21,7 @@ import {
   LotStatus,
   SimulationResult,
 } from '../../types/graph';
+import { fmtNum, fmtUsd, safeNumber } from '../utils/format';
 
 interface WhatIfSimulatorProps {
   investigation: InvestigationResult;
@@ -58,10 +59,6 @@ function renderStatus(status: LotStatus): React.ReactElement {
   return <Lozenge appearance="success">CLEARED</Lozenge>;
 }
 
-function fmtUsd(amount: number): string {
-  return `$${amount.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
-}
-
 export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({ investigation }) => {
   const { rankedEvidence, defectiveLotCode, clearedLotCodes } = investigation;
   const defaultCleared = clearedLotCodes[0] ?? 'B16';
@@ -89,7 +86,7 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({ investigation 
   }
 
   const evidenceOptions: SelectOption[] = rankedEvidence.map((ev) => ({
-    label: `#${ev.rank} ${ev.nodeCode} (${ev.evidenceId}) — VOI ${ev.voiScore.toLocaleString('en-US')}`,
+    label: `#${ev.rank} ${ev.nodeCode} (${ev.evidenceId}) — VOI ${fmtNum(ev.voiScore)}`,
     value: ev.evidenceId,
   }));
 
@@ -153,8 +150,8 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({ investigation 
         ),
       },
       {
-        key: t.quantity,
-        content: <Text>{t.quantity.toLocaleString('en-US')} btl</Text>,
+        key: safeNumber(t.quantity),
+        content: <Text>{fmtNum(t.quantity)} btl</Text>,
       },
       {
         key: t.previousStatus,
@@ -270,10 +267,10 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({ investigation 
                   Uncertainty Resolved
                 </Text>
                 <Heading size="small">
-                  {simulation.resolvedBottles.toLocaleString('en-US')} btl
+                  {fmtNum(simulation.resolvedBottles)} btl
                 </Heading>
                 <Text size="small" color="color.text.subtlest">
-                  Remaining uncertain: {simulation.simulatedMetrics.uncertainBottles.toLocaleString('en-US')} btl
+                  Remaining uncertain: {fmtNum(simulation.simulatedMetrics.uncertainBottles)} btl
                 </Text>
               </Stack>
             </Box>
@@ -284,7 +281,7 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({ investigation 
                   Δ Cleared from Recall
                 </Text>
                 <Heading size="small">
-                  +{simulation.deltaClearedBottles.toLocaleString('en-US')} btl
+                  +{fmtNum(simulation.deltaClearedBottles)} btl
                 </Heading>
                 <Text size="small" color="color.text.subtlest">
                   Recall savings: {fmtUsd(simulation.avoidedRecallCostDeltaUsd)}
@@ -298,10 +295,10 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({ investigation 
                   Δ Confirmed Contaminated
                 </Text>
                 <Heading size="small">
-                  +{simulation.deltaConfirmedBottles.toLocaleString('en-US')} btl
+                  +{fmtNum(simulation.deltaConfirmedBottles)} btl
                 </Heading>
                 <Text size="small" color="color.text.subtlest">
-                  Total confirmed: {simulation.simulatedMetrics.confirmedBottles.toLocaleString('en-US')} btl
+                  Total confirmed: {fmtNum(simulation.simulatedMetrics.confirmedBottles)} btl
                 </Text>
               </Stack>
             </Box>
@@ -328,8 +325,8 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({ investigation 
                 Dynamic next priority after this outcome:{' '}
                 <Code>{simulation.nextRankedEvidence[0].evidenceId}</Code> (
                 {simulation.nextRankedEvidence[0].nodeCode}, updated VOI ={' '}
-                {simulation.nextRankedEvidence[0].voiScore.toLocaleString('en-US')}, expected{' '}
-                {simulation.nextRankedEvidence[0].expectedResolvedBottles.toLocaleString('en-US')} btl
+                {fmtNum(simulation.nextRankedEvidence[0].voiScore)}, expected{' '}
+                {fmtNum(simulation.nextRankedEvidence[0].expectedResolvedBottles)} btl
                 resolved).
               </Text>
             </Box>

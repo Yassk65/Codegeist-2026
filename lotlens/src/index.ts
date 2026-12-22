@@ -23,7 +23,7 @@ import {
   seedDemoScenario,
 } from './services/demoSeeder';
 import { getCurrentJiraUser, listJiraProjects } from './services/jiraService';
-import { listIncidentSummaries } from './services/storageService';
+import { deleteIncidentTopology, listIncidentSummaries } from './services/storageService';
 import {
   analyzeGraphAction,
   createVerificationTaskAction,
@@ -365,6 +365,19 @@ resolver.define<
     cloudId,
   });
 });
+
+/**
+ * Deletes an incident topology from Forge Storage and returns the updated index.
+ */
+resolver.define<{ issueKey: string }, { activeIssueKey?: string; incidents: IncidentSummaryItem[] }>(
+  'deleteIncident',
+  async ({ payload }) => {
+    if (payload?.issueKey) {
+      await deleteIncidentTopology(payload.issueKey);
+    }
+    return listIncidentSummaries();
+  }
+);
 
 /**
  * Lists all tracked LotLens incidents for the multi-incident dashboard.
