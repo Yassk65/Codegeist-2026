@@ -1,5 +1,6 @@
 import { analyzeInvestigation } from '../engine/analyzer';
-import { deriveEvidenceId, normalizeLotCode } from '../engine/propagator';
+import { readLotText } from '../engine/lotEvidence';
+import { deriveEvidenceId } from '../engine/propagator';
 import { simulateSingleResolution } from '../engine/voiRanker';
 import {
   IncidentSummaryItem,
@@ -28,9 +29,8 @@ import {
   postQualityDecisionAuditComment,
   resolveSiteBaseUrl,
 } from '../services/jiraService';
+import { filterVisibleIncidents, loadIncident } from '../services/incidentAccess';
 import {
-  getActiveIncidentTopology,
-  getIncidentTopology,
   recordAuditReport,
   recordQualityDecision,
   recordVerificationTask,
@@ -76,37 +76,16 @@ function extractCloudId(event?: RovoRawEvent, context?: RovoActionContext): stri
   return context?.cloudId ?? event?.context?.cloudId;
 }
 
+/** The Jira issue open next to the chat. It is a hint, not something the user asked for. */
 function extractContextIssueKey(
   event?: RovoRawEvent,
   context?: RovoActionContext
 ): string | undefined {
   return (
-    readInputString(event, 'issueKey') ??
     context?.jira?.issueKey ??
     context?.extension?.issue?.key ??
     event?.context?.jira?.issueKey ??
     event?.context?.extension?.issue?.key
-  );
-}
-
-/**
- * Loads an incident topology from Forge Storage by issueKey or falls back to the active incident.
- */
-async function resolveTargetTopology(issueKey?: string): Promise<IncidentTopology> {
-  if (issueKey) {
-    const specific = await getIncidentTopology(issueKey);
-    if (specific) {
-      return specific;
-    }
-  }
-  const active = await getActiveIncidentTopology();
-  if (active) {
-    return active;
-  }
-  throw new Error(
-    issueKey
-      ? `No LotLens topology found for issue ${issueKey}. Initialize the demo scenario or create a custom investigation from Jira.`
-      : 'No LotLens incident configured on this site yet. Initialize the 1-click demo scenario or build a custom investigation in Jira.'
   );
 }
 
@@ -117,9 +96,9 @@ async function resolveTargetTopology(issueKey?: string): Promise<IncidentTopolog
  */
 export async function executeLiveInvestigation(params: {
   issueKey?: string;
+  contextIssueKey?: string;
   cloudId?: string;
   siteUrl?: string;
-  strictIssueMatch?: boolean;
 }): Promise<{
   topology: IncidentTopology;
   investigation: InvestigationResult;
@@ -127,15 +106,7 @@ export async function executeLiveInvestigation(params: {
   incidents: IncidentSummaryItem[];
   siteBaseUrl?: string;
 }> {
-  let topology: IncidentTopology | null = null;
-  if (params.strictIssueMatch && params.issueKey) {
-    topology = await getIncidentTopology(params.issueKey);
-    if (!topology) {
-      throw new Error(`NOT_CONFIGURED:${params.issueKey}`);
-    }
-  } else {
-    topology = await resolveTargetTopology(params.issueKey);
-  }
+  const { topology, issue: incidentIssue } = await loadIncident(params);
 
   const siteBaseUrl = await resolveSiteBaseUrl(params.siteUrl);
 
@@ -157,6 +128,7 @@ export async function executeLiveInvestigation(params: {
       rankedEvidence: preliminary.rankedEvidence,
       recordsByNodeId,
       cloudId: params.cloudId,
+      incidentIssue,
     }),
     fetchLiveVerificationTasks(topology.verificationTasks, siteBaseUrl),
   ]);
@@ -170,16 +142,18 @@ export async function executeLiveInvestigation(params: {
     recordReadErrors: errors,
   });
 
-  const updatedIndex = await updateIncidentMetricsSnapshot(
+  const visibleIndex = await updateIncidentMetricsSnapshot(
     topology.incidentIssueKey,
     investigation.metrics
-  ).catch(() => ({ incidents: [] as IncidentSummaryItem[] }));
+  )
+    .then(filterVisibleIncidents)
+    .catch(() => ({ incidents: [] as IncidentSummaryItem[] }));
 
   return {
     topology,
     investigation,
     recordsByNodeId,
-    incidents: updatedIndex.incidents,
+    incidents: visibleIndex.incidents,
     siteBaseUrl,
   };
 }
@@ -189,12 +163,14 @@ export async function executeLiveInvestigation(params: {
  */
 export async function executeCounterfactualSimulation(params: {
   issueKey?: string;
+  contextIssueKey?: string;
   evidenceId: string;
   candidateLot: string;
+  siteUrl?: string;
 }): Promise<SimulationResult> {
-  const topology = await resolveTargetTopology(params.issueKey);
-  const currentUser = await getCurrentJiraUser().catch(() => undefined);
-  const { records } = await fetchAllProductionRecords(topology, currentUser?.siteBaseUrl);
+  const { topology } = await loadIncident(params);
+  const siteBaseUrl = await resolveSiteBaseUrl(params.siteUrl);
+  const { records } = await fetchAllProductionRecords(topology, siteBaseUrl);
 
   const recordsByNodeId: Record<string, ParsedConfluenceRecord> = {};
   for (const r of records) {
@@ -282,6 +258,7 @@ export async function executeRecordQualityDecision(params: {
   rationale: string;
   postJiraComment: boolean;
   cloudId?: string;
+  siteUrl?: string;
 }): Promise<{
   decisionRecord: QualityDecisionRecord;
   investigation: InvestigationResult;
@@ -291,7 +268,7 @@ export async function executeRecordQualityDecision(params: {
     executeLiveInvestigation({
       issueKey: params.issueKey,
       cloudId: params.cloudId,
-      strictIssueMatch: true,
+      siteUrl: params.siteUrl,
     }),
     getCurrentJiraUser().catch(() => undefined),
   ]);
@@ -327,7 +304,7 @@ export async function executeRecordQualityDecision(params: {
   const refreshed = await executeLiveInvestigation({
     issueKey: investigation.incidentIssueKey,
     cloudId: params.cloudId,
-    strictIssueMatch: true,
+    siteUrl: params.siteUrl,
   });
 
   return {
@@ -345,21 +322,21 @@ export async function executeUpdateEconomics(params: {
   unitRecallCostUsd?: number;
   priorDefectProbability?: number;
   cloudId?: string;
+  siteUrl?: string;
 }): Promise<{
   investigation: InvestigationResult;
   incidents: IncidentSummaryItem[];
 }> {
-  const updated = await updateTopologyEconomics(params.issueKey, {
+  // Checks the user's Jira access before anything is written
+  const { topology } = await loadIncident({ issueKey: params.issueKey });
+  await updateTopologyEconomics(topology.incidentIssueKey, {
     unitRecallCostUsd: params.unitRecallCostUsd,
     priorDefectProbability: params.priorDefectProbability,
   });
-  if (!updated) {
-    throw new Error(`Incident ${params.issueKey} was not found in Forge Storage.`);
-  }
   const refreshed = await executeLiveInvestigation({
     issueKey: params.issueKey,
     cloudId: params.cloudId,
-    strictIssueMatch: true,
+    siteUrl: params.siteUrl,
   });
   return {
     investigation: refreshed.investigation,
@@ -385,14 +362,15 @@ export async function executeRecordVerifiedProof(params: {
   investigation: InvestigationResult;
   incidents: IncidentSummaryItem[];
 }> {
-  const normalizedLot = normalizeLotCode(params.verifiedLotCode);
-  if (!normalizedLot) {
+  const lotReading = readLotText(params.verifiedLotCode);
+  if (lotReading.kind !== 'CODE') {
     throw new Error(
-      'Please enter a valid verified lot code (e.g., B16, B17, S41) rather than a placeholder.'
+      'Please enter one single verified lot code (e.g., B16, B17, S41) rather than a placeholder or several lots.'
     );
   }
+  const normalizedLot = lotReading.code;
 
-  const topology = await resolveTargetTopology(params.issueKey);
+  const { topology } = await loadIncident({ issueKey: params.issueKey });
   const targetNode = topology.nodes.find(
     (n) =>
       n.kind === 'PRODUCTION_RUN' &&
@@ -410,7 +388,7 @@ export async function executeRecordVerifiedProof(params: {
   }
 
   const [currentUser, siteBaseUrl] = await Promise.all([
-    getCurrentJiraUser(params.siteUrl).catch(() => undefined),
+    getCurrentJiraUser().catch(() => undefined),
     resolveSiteBaseUrl(params.siteUrl),
   ]);
   const updatedPage = await updateConfluenceProductionLot({
@@ -419,14 +397,13 @@ export async function executeRecordVerifiedProof(params: {
     verifiedLotCode: normalizedLot,
     verifiedByName: currentUser?.displayName ?? 'Quality Manager',
     verificationNote: params.verificationNote?.trim() || undefined,
-    siteBaseUrl: siteBaseUrl ?? currentUser?.siteBaseUrl,
+    siteBaseUrl,
   });
 
   const refreshed = await executeLiveInvestigation({
     issueKey: topology.incidentIssueKey,
     cloudId: params.cloudId,
     siteUrl: siteBaseUrl,
-    strictIssueMatch: true,
   });
 
   return {
@@ -455,9 +432,8 @@ export async function executePublishAuditReport(params: {
       issueKey: params.issueKey,
       cloudId: params.cloudId,
       siteUrl: params.siteUrl,
-      strictIssueMatch: true,
     }),
-    getCurrentJiraUser(params.siteUrl).catch(() => undefined),
+    getCurrentJiraUser().catch(() => undefined),
   ]);
 
   const publishedByName = currentUser?.displayName ?? 'Quality Manager';
@@ -499,7 +475,7 @@ export async function executePublishAuditReport(params: {
   const refreshed = await executeLiveInvestigation({
     issueKey: investigation.incidentIssueKey,
     cloudId: params.cloudId,
-    strictIssueMatch: true,
+    siteUrl: params.siteUrl,
   });
 
   return {
@@ -517,9 +493,11 @@ export async function analyzeGraphAction(
   context?: RovoActionContext
 ): Promise<Record<string, unknown>> {
   try {
-    const issueKey = extractContextIssueKey(event, context);
-    const cloudId = extractCloudId(event, context);
-    const { investigation } = await executeLiveInvestigation({ issueKey, cloudId });
+    const { investigation } = await executeLiveInvestigation({
+      issueKey: readInputString(event, 'issueKey'),
+      contextIssueKey: extractContextIssueKey(event, context),
+      cloudId: extractCloudId(event, context),
+    });
 
     return {
       success: true,
@@ -583,13 +561,14 @@ export async function findProofOwnerAction(
   context?: RovoActionContext
 ): Promise<Record<string, unknown>> {
   try {
-    const issueKey = extractContextIssueKey(event, context);
     const requestedEvidenceId = readInputString(event, 'evidenceId');
     const cloudId = extractCloudId(event, context);
 
-    const topology = await resolveTargetTopology(issueKey);
-    const currentUser = await getCurrentJiraUser().catch(() => undefined);
-    const { records } = await fetchAllProductionRecords(topology, currentUser?.siteBaseUrl);
+    const { topology, issue } = await loadIncident({
+      issueKey: readInputString(event, 'issueKey'),
+      contextIssueKey: extractContextIssueKey(event, context),
+    });
+    const { records } = await fetchAllProductionRecords(topology, await resolveSiteBaseUrl());
     const recordsByNodeId: Record<string, ParsedConfluenceRecord> = {};
     for (const r of records) {
       recordsByNodeId[r.nodeId] = r;
@@ -623,6 +602,7 @@ export async function findProofOwnerAction(
       node,
       record: recordsByNodeId[node.id],
       cloudId,
+      cachedIssue: issue,
     });
 
     return {
@@ -651,7 +631,6 @@ export async function simulateResolutionAction(
   context?: RovoActionContext
 ): Promise<Record<string, unknown>> {
   try {
-    const issueKey = extractContextIssueKey(event, context);
     const evidenceId = readInputString(event, 'evidenceId');
     const candidateLot = readInputString(event, 'candidateLot');
 
@@ -664,7 +643,8 @@ export async function simulateResolutionAction(
     }
 
     const sim = await executeCounterfactualSimulation({
-      issueKey,
+      issueKey: readInputString(event, 'issueKey'),
+      contextIssueKey: extractContextIssueKey(event, context),
       evidenceId,
       candidateLot,
     });
@@ -709,7 +689,10 @@ export async function createVerificationTaskAction(
   context?: RovoActionContext
 ): Promise<Record<string, unknown>> {
   try {
-    const issueKey = extractContextIssueKey(event, context);
+    // This action writes to Jira, so the open issue counts as an explicit target: creating the
+    // ticket on some other incident would be worse than asking the user which one they mean.
+    const issueKey =
+      readInputString(event, 'issueKey') ?? extractContextIssueKey(event, context);
     const evidenceId = readInputString(event, 'evidenceId');
     const assigneeAccountId = readInputString(event, 'assigneeAccountId');
     const cloudId = extractCloudId(event, context);

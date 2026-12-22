@@ -8,7 +8,7 @@ import {
   ParsedConfluenceRecord,
   RecordReadError,
 } from '../types/graph';
-import { normalizeLotCode } from '../engine/propagator';
+import { combineLotReadings, LotReading, readLotText } from '../engine/lotEvidence';
 
 interface ConfluenceSpacesApiResponse {
   results?: Array<{
@@ -148,39 +148,27 @@ function normalizeFieldKey(key: string): string {
     .trim();
 }
 
-/**
- * Extracts a structured lot code from a parsed field value.
- * Handles direct codes ("B16", "B17"), prefixed forms ("Lot B16", "B17 (verified)"),
- * and missing markers ("[MISSING]", "TBD", "UNKNOWN", empty).
- */
-export function extractLotCodeFromFieldValue(rawValue: string | undefined): string | null {
-  if (!rawValue) {
-    return null;
-  }
-  const direct = normalizeLotCode(rawValue);
-  if (!direct) {
-    return null;
-  }
-
-  if (/^[A-Z0-9][A-Z0-9_-]{1,20}$/.test(direct)) {
-    return direct;
-  }
-
-  if (/\[?\s*(MISSING|MANQUANT|TO\s*VERIFY|UNVERIFIED|UNKNOWN|TBD|PENDING)\s*\]?/i.test(rawValue)) {
-    return null;
-  }
-
-  const lotMatch = direct.match(/\b(?:LOT\s*|BATCH\s*)?([A-Z]{1,4}[-_]?\d{1,6}[A-Z0-9-]*)\b/);
-  if (lotMatch && lotMatch[1]) {
-    return normalizeLotCode(lotMatch[1]);
-  }
-
-  return direct;
-}
+/** Row labels accepted as the lot field, besides the label configured on the investigation. */
+const LOT_FIELD_ALIASES = [
+  'cap lot',
+  'cap batch',
+  'bottle cap lot',
+  'component lot',
+  'input lot',
+  'supplier lot',
+  'lot code',
+  'lot bouchons',
+  'lot bouchon',
+];
 
 /**
  * Parses a Confluence Storage Format (XHTML) production log page into key-value fields
  * and resolves the critical traceability lot code.
+ *
+ * Every row carrying the configured label is taken into account. If they disagree (typically a
+ * mid-shift changeover logged as two rows), the page is UNCLEAR_VALUE and the run stays on hold.
+ * The aliases above are only consulted when the configured label is absent, because a row such
+ * as "Supplier Lot" may well describe another component on the same page.
  */
 export function parseProductionRecordHtml(
   storageHtml: string,
@@ -188,12 +176,15 @@ export function parseProductionRecordHtml(
 ): {
   rawFields: Record<string, string>;
   resolvedLotCode: string | null;
+  unclearLotText?: string;
   isMissing: boolean;
-  parseStatus: 'PARSED_OK' | 'MISSING_VALUE' | 'PARSE_ERROR';
+  parseStatus: 'PARSED_OK' | 'MISSING_VALUE' | 'UNCLEAR_VALUE' | 'PARSE_ERROR';
   operatorMention?: string;
   shiftLabel?: string;
 } {
   const rawFields: Record<string, string> = {};
+  const configuredKey = normalizeFieldKey(expectedFieldKey);
+  const tableLotFields: Array<{ key: string; reading: LotReading }> = [];
 
   // 1. Parse HTML table rows (<tr><td>Field</td><td>Value</td></tr>)
   const rowRegex = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi;
@@ -218,6 +209,7 @@ export function parseProductionRecordHtml(
         normalizedKey !== 'champ'
       ) {
         rawFields[key] = val;
+        tableLotFields.push({ key: normalizedKey, reading: readLotText(val) });
       }
     }
     rowMatch = rowRegex.exec(storageHtml);
@@ -240,29 +232,27 @@ export function parseProductionRecordHtml(
     }
   }
 
-  const targetNormalized = normalizeFieldKey(expectedFieldKey);
-  const candidateFieldAliases = new Set([
-    targetNormalized,
-    'cap lot',
-    'cap batch',
-    'bottle cap lot',
-    'component lot',
-    'input lot',
-    'supplier lot',
-    'lot code',
-    'lot bouchons',
-    'lot bouchon',
-  ]);
+  // 3. Lot lines written outside any table ("Cap Lot: B16"). Tables are removed first so that
+  // the rows read in step 1 are not counted twice.
+  const lineLotFields: Array<{ key: string; reading: LotReading }> = [];
+  const textOutsideTables = stripStorageHtml(
+    storageHtml.replace(/<table\b[\s\S]*?<\/table>/gi, '<br/>')
+  );
+  for (const line of textOutsideTables.split('\n')) {
+    const colonMatch = line.match(/^([^:]{2,50})\s*:\s*(.+)$/);
+    if (colonMatch) {
+      lineLotFields.push({
+        key: normalizeFieldKey(colonMatch[1]),
+        reading: readLotText(colonMatch[2]),
+      });
+    }
+  }
 
-  let matchedValue: string | undefined;
   let operatorMention: string | undefined;
   let shiftLabel: string | undefined;
 
   for (const [k, v] of Object.entries(rawFields)) {
     const norm = normalizeFieldKey(k);
-    if (matchedValue === undefined && candidateFieldAliases.has(norm)) {
-      matchedValue = v;
-    }
     if (
       !operatorMention &&
       (norm.includes('operator') ||
@@ -278,7 +268,23 @@ export function parseProductionRecordHtml(
     }
   }
 
-  if (matchedValue === undefined) {
+  // The table is the official record: a leftover "[MISSING]" line next to a completed table is
+  // harmless, but a line that names another lot is a contradiction somebody has to settle.
+  const allLotFields = [...tableLotFields, ...lineLotFields];
+  const lotKeys = allLotFields.some((field) => field.key === configuredKey)
+    ? [configuredKey]
+    : LOT_FIELD_ALIASES;
+  const readingsOf = (fields: typeof allLotFields) =>
+    fields.filter((field) => lotKeys.includes(field.key)).map((field) => field.reading);
+
+  const tableLotReadings = readingsOf(tableLotFields);
+  const lineLotReadings = readingsOf(lineLotFields);
+  const lotReadings =
+    tableLotReadings.length > 0
+      ? [...tableLotReadings, ...lineLotReadings.filter((r) => r.kind !== 'MISSING')]
+      : lineLotReadings;
+
+  if (lotReadings.length === 0) {
     return {
       rawFields,
       resolvedLotCode: null,
@@ -289,12 +295,18 @@ export function parseProductionRecordHtml(
     };
   }
 
-  const resolvedLotCode = extractLotCodeFromFieldValue(matchedValue);
+  const lotReading = combineLotReadings(lotReadings);
   return {
     rawFields,
-    resolvedLotCode,
-    isMissing: resolvedLotCode === null,
-    parseStatus: resolvedLotCode === null ? 'MISSING_VALUE' : 'PARSED_OK',
+    resolvedLotCode: lotReading.kind === 'CODE' ? lotReading.code : null,
+    unclearLotText: lotReading.kind === 'UNCLEAR' ? lotReading.text : undefined,
+    isMissing: lotReading.kind !== 'CODE',
+    parseStatus:
+      lotReading.kind === 'CODE'
+        ? 'PARSED_OK'
+        : lotReading.kind === 'UNCLEAR'
+          ? 'UNCLEAR_VALUE'
+          : 'MISSING_VALUE',
     operatorMention,
     shiftLabel,
   };
@@ -519,6 +531,7 @@ export async function readConfluenceProductionRecord(
     authorAccountId: page.authorId,
     rawFields: parsed.rawFields,
     resolvedLotCode: parsed.resolvedLotCode,
+    unclearLotText: parsed.unclearLotText,
     isMissing: parsed.isMissing,
     parseStatus: parsed.parseStatus,
     parseWarning:
@@ -626,24 +639,21 @@ export function applyVerifiedLotToStorageHtml(params: {
     .slice(0, 19)
     .replace('T', ' ');
   const normalizedTarget = normalizeFieldKey(fieldKey);
-  const candidateAliases = new Set([
-    normalizedTarget,
-    'cap lot',
-    'cap batch',
-    'bottle cap lot',
-    'component lot',
-    'input lot',
-    'supplier lot',
-    'lot code',
-    'lot bouchons',
-    'lot bouchon',
-  ]);
+  // Same precedence as parseProductionRecordHtml: update every row that carries the configured
+  // label, so that a page with two contradicting rows is settled by one verification. Without
+  // such a row, reuse an alias only when it is the single candidate: with several we cannot
+  // tell which component they describe, so a new row is appended below instead.
+  const rowKeys = Array.from(
+    storageHtml.matchAll(/<tr\b[^>]*>\s*<t[hd]\b[^>]*>([\s\S]*?)<\/t[hd]>/gi)
+  ).map((row) => normalizeFieldKey(stripStorageHtml(row[1]).replace(/:\s*$/, '')));
+  const aliasRowKeys = rowKeys.filter((key) => LOT_FIELD_ALIASES.includes(key));
+  const writableKey =
+    rowKeys.includes(normalizedTarget) || aliasRowKeys.length !== 1
+      ? normalizedTarget
+      : aliasRowKeys[0];
 
   let replaced = false;
   const updatedHtml = storageHtml.replace(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi, (fullRow, inner) => {
-    if (replaced) {
-      return fullRow;
-    }
     const cellRegex = /(<t[hd]\b[^>]*>)([\s\S]*?)(<\/t[hd]>)/gi;
     const matches: Array<{ full: string; open: string; body: string; close: string; index: number }> = [];
     let m: RegExpExecArray | null = cellRegex.exec(inner);
@@ -660,7 +670,7 @@ export function applyVerifiedLotToStorageHtml(params: {
 
     if (matches.length >= 2) {
       const firstKey = normalizeFieldKey(stripStorageHtml(matches[0].body).replace(/:\s*$/, ''));
-      if (candidateAliases.has(firstKey)) {
+      if (firstKey === writableKey) {
         replaced = true;
         const second = matches[1];
         const nextSecondCell = `${second.open}<code>${escapeStorageXml(verifiedLotCode)}</code>${second.close}`;
@@ -801,7 +811,11 @@ export function buildOfficialAuditReportHtml(params: {
 
   const runRowsHtml = investigation.runEvaluations
     .map((r) => {
-      const lotText = r.resolvedLotCode ? `<code>${escapeStorageXml(r.resolvedLotCode)}</code>` : '<strong>[MISSING]</strong>';
+      const lotText = r.resolvedLotCode
+        ? `<code>${escapeStorageXml(r.resolvedLotCode)}</code>`
+        : r.record?.unclearLotText
+          ? `<strong>[UNCLEAR]</strong> ${escapeStorageXml(r.record.unclearLotText)}`
+          : '<strong>[MISSING]</strong>';
       const versionText = r.record?.versionNumber ? `v${r.record.versionNumber}` : '—';
       const linkHtml =
         r.record?.pageUrl || r.node.confluencePageUrl
@@ -837,7 +851,7 @@ export function buildOfficialAuditReportHtml(params: {
     `<h2>2. Warehouse Quarantine &amp; Dispatch Action Order</h2>`,
     `<table><tbody><tr><th>Pallet</th><th>Status</th><th>Warehouse Instruction</th><th>Volume</th><th>Urgency</th><th>Destination</th></tr>${palletRowsHtml}</tbody></table>`,
     `<h2>3. Production Shift Evidence Audit Trail</h2>`,
-    `<table><tbody><tr><th>Run</th><th>Verified Lot</th><th>Status</th><th>Volume</th><th>Log Version</th><th>Source Record</th></tr>${runRowsHtml}</tbody></table>`,
+    `<table><tbody><tr><th>Run</th><th>Recorded Lot</th><th>Status</th><th>Volume</th><th>Log Version</th><th>Source Record</th></tr>${runRowsHtml}</tbody></table>`,
     `<h2>4. Quality Manager Human-in-the-Loop Sign-Offs</h2>`,
     decisionsHtml,
   ].join('');

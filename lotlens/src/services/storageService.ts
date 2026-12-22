@@ -116,23 +116,6 @@ export async function getIncidentTopology(issueKey: string): Promise<IncidentTop
   return topology ? normalizeStoredTopology(topology) : null;
 }
 
-export async function getActiveIncidentTopology(): Promise<IncidentTopology | null> {
-  const index = await listIncidentSummaries();
-  if (index.activeIssueKey) {
-    const active = await getIncidentTopology(index.activeIssueKey);
-    if (active) {
-      return active;
-    }
-  }
-  for (const item of index.incidents) {
-    const candidate = await getIncidentTopology(item.incidentIssueKey);
-    if (candidate) {
-      return candidate;
-    }
-  }
-  return null;
-}
-
 export async function saveIncidentTopology(
   topology: IncidentTopology,
   metrics?: ScopeMetrics

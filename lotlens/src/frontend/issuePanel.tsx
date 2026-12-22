@@ -107,7 +107,6 @@ const IssuePanelApp: React.FC = () => {
       try {
         const res = (await invoke<IssueInvestigationPayload>('getInvestigation', {
           issueKey,
-          strictIssueMatch: true,
         })) as IssueInvestigationPayload;
 
         if (res.configured && res.investigation) {

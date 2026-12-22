@@ -7,6 +7,7 @@ import {
   ScopeMetrics,
   URGENCY_WEIGHTS,
 } from '../types/graph';
+import { buildLotReference, classifyLot, normalizeLotCode } from './lotEvidence';
 
 export interface PropagationOptions {
   /**
@@ -21,45 +22,6 @@ export interface PropagationOutput {
   evaluationsById: Record<string, NodeEvaluation>;
   evaluations: NodeEvaluation[];
   metrics: ScopeMetrics;
-}
-
-const MISSING_VALUE_TOKENS = new Set([
-  '',
-  '[MISSING]',
-  'MISSING',
-  '[MANQUANT]',
-  'MANQUANT',
-  'TBD',
-  'TODO',
-  'N/A',
-  'NA',
-  'UNKNOWN',
-  'UNVERIFIED',
-  'PENDING',
-  '?',
-  '-',
-  'NONE',
-]);
-
-/**
- * Normalizes a lot code read from Confluence or user input for deterministic comparison.
- */
-export function normalizeLotCode(raw: string | null | undefined): string | null {
-  if (!raw) {
-    return null;
-  }
-  const cleaned = raw.trim().replace(/^['"`]+|['"`]+$/g, '').trim();
-  if (!cleaned) {
-    return null;
-  }
-  const upper = cleaned.toUpperCase();
-  if (MISSING_VALUE_TOKENS.has(upper)) {
-    return null;
-  }
-  if (/^\[?\s*(MISSING|MANQUANT|TBD|TO\s*VERIFY|UNVERIFIED|UNKNOWN|PENDING)\s*\]?$/i.test(cleaned)) {
-    return null;
-  }
-  return upper;
 }
 
 /**
@@ -142,7 +104,9 @@ export function topologicalSortDag(topology: IncidentTopology): {
  *   CONFIRMED > UNCERTAIN > CLEARED
  * - Any node with a confirmed defective input or record becomes CONFIRMED (including mixed pallets).
  * - Otherwise, any node with an uncertain upstream dependency or missing proof stays UNCERTAIN.
- * - Only nodes whose complete upstream lineage and production record are proven non-defective become CLEARED.
+ * - A recorded lot that is neither the defective lot nor on the certified clean list proves nothing,
+ *   so it stays UNCERTAIN too. "Different from the defective lot" is not the same as "clean".
+ * - Only nodes whose complete upstream lineage and production record are certified clean become CLEARED.
  */
 export function propagateGraph(
   topology: IncidentTopology,
@@ -150,12 +114,8 @@ export function propagateGraph(
   options: PropagationOptions = {}
 ): PropagationOutput {
   const overrides = options.overrides ?? {};
-  const defectCode = normalizeLotCode(topology.defectiveLotCode);
-  const clearedSet = new Set(
-    topology.clearedLotCodes
-      .map((code) => normalizeLotCode(code))
-      .filter((code): code is string => code !== null)
-  );
+  const lotReference = buildLotReference(topology.defectiveLotCode, topology.clearedLotCodes);
+  const cleanListLabel = Array.from(lotReference.cleanCodes).join(', ') || 'none defined';
 
   const nodeById = new Map<string, GraphNode>(topology.nodes.map((node) => [node.id, node]));
   const { orderedNodeIds, incomingByNodeId, outgoingByNodeId } = topologicalSortDag(topology);
@@ -170,16 +130,14 @@ export function propagateGraph(
 
     if (node.kind === 'RAW_LOT') {
       const normalizedNodeCode = normalizeLotCode(node.code);
+      const rawLotVerdict = classifyLot(node.code, lotReference);
       let status: LotStatus = 'UNCERTAIN';
       const reasons: string[] = [];
 
-      if (node.isDefectSource || (defectCode !== null && normalizedNodeCode === defectCode)) {
+      if (node.isDefectSource || rawLotVerdict === 'DEFECTIVE') {
         status = 'CONFIRMED';
         reasons.push(`Supplier flagged raw material lot ${node.code} as defective.`);
-      } else if (
-        node.isClearedSource ||
-        (normalizedNodeCode !== null && clearedSet.has(normalizedNodeCode))
-      ) {
+      } else if (node.isClearedSource || rawLotVerdict === 'CLEAN') {
         status = 'CLEARED';
         reasons.push(`Certified clean supplier lot (${node.code}).`);
       } else {
@@ -205,9 +163,15 @@ export function propagateGraph(
       const uncertainUpstream = upstreamEvals.filter((e) => e.status === 'UNCERTAIN');
 
       const hasOverride = Object.prototype.hasOwnProperty.call(overrides, nodeId);
-      const overrideLot = hasOverride ? normalizeLotCode(overrides[nodeId]) : null;
-      const recordLot = record ? normalizeLotCode(record.resolvedLotCode) : null;
-      const resolvedLotCode = hasOverride ? overrideLot : recordLot;
+      const unclearText = hasOverride ? undefined : record?.unclearLotText;
+      const lotText = hasOverride
+        ? normalizeLotCode(overrides[nodeId])
+        : normalizeLotCode(record?.resolvedLotCode ?? unclearText);
+      const lotVerdict = classifyLot(lotText, lotReference);
+      // Never present unclear text ("B16 / B17") as if it were a resolved lot code
+      const resolvedLotCode = lotVerdict === 'UNKNOWN' && unclearText ? null : lotText;
+      const source = hasOverride ? 'Simulation: production log reveals' : 'Confluence log confirms';
+      const fieldKey = node.expectedFieldKey ?? 'Cap Lot';
 
       const reasons: string[] = [];
       let status: LotStatus;
@@ -218,51 +182,44 @@ export function propagateGraph(
         reasons.push(
           `Confirmed contamination from upstream input ${confirmedUpstream.map((u) => u.node.code).join(', ')}.`
         );
-      } else if (resolvedLotCode !== null) {
-        if (defectCode !== null && resolvedLotCode === defectCode) {
-          status = 'CONFIRMED';
-          reasons.push(
-            hasOverride
-              ? `Simulation: production log reveals defective lot ${resolvedLotCode}.`
-              : `Confluence log confirms defective lot ${resolvedLotCode} was used.`
-          );
-        } else if (uncertainUpstream.length > 0) {
-          status = 'UNCERTAIN';
-          reasons.push(
-            `Lot ${resolvedLotCode} recorded, but upstream dependency remains uncertain (${uncertainUpstream.map((u) => u.node.code).join(', ')}).`
-          );
-        } else {
-          status = 'CLEARED';
-          if (clearedSet.has(resolvedLotCode)) {
-            reasons.push(
-              hasOverride
-                ? `Simulation: production log reveals certified clean lot ${resolvedLotCode}.`
-                : `Confluence log confirms certified clean lot ${resolvedLotCode}.`
-            );
-          } else {
-            reasons.push(
-              hasOverride
-                ? `Simulation: lot ${resolvedLotCode} is distinct from defective lot ${defectCode ?? topology.defectiveLotCode}.`
-                : `Confluence log records lot ${resolvedLotCode} (distinct from defective lot ${defectCode ?? topology.defectiveLotCode}).`
-            );
-          }
-        }
-      } else {
+      } else if (lotVerdict === 'DEFECTIVE') {
+        status = 'CONFIRMED';
+        reasons.push(
+          lotText === lotReference.defectCode
+            ? `${source} defective lot ${lotText}${hasOverride ? '' : ' was used'}.`
+            : `${source} lot "${lotText}", which is defective lot ${lotReference.defectCode} written with different spacing or punctuation.`
+        );
+      } else if (lotVerdict === 'UNKNOWN') {
+        // No usable proof: keep the run on hold and rank it as evidence somebody has to verify
         status = 'UNCERTAIN';
         missingEvidenceId = deriveEvidenceId(nodeId);
-        if (record?.parseStatus === 'PAGE_UNREACHABLE') {
+        if (unclearText) {
+          reasons.push(
+            `Field "${fieldKey}" reads "${unclearText}", which does not identify one single lot — verify the lot and correct the page.`
+          );
+        } else if (lotText !== null) {
+          reasons.push(
+            `Recorded lot ${lotText} is not on the certified clean list (${cleanListLabel}) — verification required.`
+          );
+        } else if (record?.parseStatus === 'PAGE_UNREACHABLE') {
           reasons.push(
             `Confluence log unreachable (${record.parseWarning ?? 'read error'}) — verification required.`
           );
         } else if (record?.parseStatus === 'PARSE_ERROR') {
-          reasons.push(
-            `Field "${node.expectedFieldKey ?? 'Cap Lot'}" not found on the linked Confluence page.`
-          );
+          reasons.push(`Field "${fieldKey}" not found on the linked Confluence page.`);
         } else {
           reasons.push(
-            `Field "${node.expectedFieldKey ?? 'Cap Lot'}" is marked [MISSING] in the Confluence production log.`
+            `Field "${fieldKey}" is marked [MISSING] in the Confluence production log.`
           );
         }
+      } else if (uncertainUpstream.length > 0) {
+        status = 'UNCERTAIN';
+        reasons.push(
+          `Lot ${lotText} recorded, but upstream dependency remains uncertain (${uncertainUpstream.map((u) => u.node.code).join(', ')}).`
+        );
+      } else {
+        status = 'CLEARED';
+        reasons.push(`${source} certified clean lot ${lotText}.`);
       }
 
       evaluationsById[nodeId] = {

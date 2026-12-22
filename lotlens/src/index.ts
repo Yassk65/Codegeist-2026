@@ -26,10 +26,12 @@ import {
 import {
   extractSiteOrigin,
   getCurrentJiraUser,
+  getJiraIssue,
   listJiraProjects,
   resolveSiteBaseUrl,
 } from './services/jiraService';
-import { deleteIncidentTopology, listIncidentSummaries } from './services/storageService';
+import { IncidentNotConfiguredError, listVisibleIncidents } from './services/incidentAccess';
+import { deleteIncidentTopology } from './services/storageService';
 import {
   analyzeGraphAction,
   createVerificationTaskAction,
@@ -120,12 +122,12 @@ resolver.define<void, BootstrapOptionsResponse>('getBootstrapOptions', async ({ 
   const [projectsResult, spacesResult, userResult, indexResult] = await Promise.allSettled([
     listJiraProjects(),
     listConfluenceSpaces(),
-    getCurrentJiraUser(contextSiteUrl),
-    listIncidentSummaries(),
+    getCurrentJiraUser(),
+    listVisibleIncidents(),
   ]);
 
   // Re-throw NeedsAuthenticationError so Jira immediately displays the native "Allow access" OAuth consent prompt
-  for (const r of [projectsResult, spacesResult, userResult]) {
+  for (const r of [projectsResult, spacesResult, userResult, indexResult]) {
     if (r.status === 'rejected' && isNeedsAuthenticationError(r.reason)) {
       console.log('[LotLens] Propagating NeedsAuthenticationError for user consent');
       throw r.reason;
@@ -150,15 +152,18 @@ resolver.define<void, BootstrapOptionsResponse>('getBootstrapOptions', async ({ 
 
   const currentUser = userResult.status === 'fulfilled' ? userResult.value : undefined;
   const index = indexResult.status === 'fulfilled' ? indexResult.value : { incidents: [] };
+  if (indexResult.status === 'rejected') {
+    console.warn('[LotLens] listVisibleIncidents rejected:', indexResult.reason);
+    warnings.push(
+      `LotLens incidents: ${indexResult.reason instanceof Error ? indexResult.reason.message : String(indexResult.reason)}`
+    );
+  }
   const confluenceOrigin =
     spacesResult.status === 'fulfilled'
       ? extractSiteOrigin(spacesResult.value.confluenceBaseUrl)
       : undefined;
   const resolvedSiteBaseUrl =
-    contextSiteUrl ??
-    currentUser?.siteBaseUrl ??
-    confluenceOrigin ??
-    (await resolveSiteBaseUrl());
+    contextSiteUrl ?? confluenceOrigin ?? (await resolveSiteBaseUrl());
 
   console.log(
     `[LotLens] getBootstrapOptions returning ${projects.length} projects, ${spaces.length} spaces, ${index.incidents.length} incidents`
@@ -195,13 +200,12 @@ resolver.define<{ spaceId: string }, { pages: ConfluencePageOption[] }>(
  * Runs a live investigation for the current Jira Issue Panel (or selected Global Page incident).
  * Returns updated `incidents` in the same payload to avoid redundant Forge invocations.
  */
-resolver.define<{ issueKey?: string; strictIssueMatch?: boolean }, IssueInvestigationResponse>(
+resolver.define<{ issueKey?: string }, IssueInvestigationResponse>(
   'getInvestigation',
   async ({ payload, context }) => {
     const issueKey = payload?.issueKey ?? getContextIssueKey(context) ?? '';
     const cloudId = getContextCloudId(context);
     const siteUrl = getContextSiteUrl(context);
-    const strictIssueMatch = payload?.strictIssueMatch ?? Boolean(getContextIssueKey(context));
     console.log(`[LotLens] getInvestigation invoked for issueKey="${issueKey}"`);
 
     try {
@@ -209,7 +213,6 @@ resolver.define<{ issueKey?: string; strictIssueMatch?: boolean }, IssueInvestig
         issueKey: issueKey || undefined,
         cloudId,
         siteUrl,
-        strictIssueMatch,
       });
 
       return {
@@ -223,17 +226,12 @@ resolver.define<{ issueKey?: string; strictIssueMatch?: boolean }, IssueInvestig
       if (isNeedsAuthenticationError(err)) {
         throw err;
       }
-      const message = err instanceof Error ? err.message : String(err);
-      if (
-        message.startsWith('NOT_CONFIGURED:') ||
-        message.includes('No LotLens incident configured')
-      ) {
-        const [spacesRes, indexRes, userRes] = await Promise.allSettled([
+      if (err instanceof IncidentNotConfiguredError) {
+        const [spacesRes, indexRes] = await Promise.allSettled([
           listConfluenceSpaces(),
-          listIncidentSummaries(),
-          getCurrentJiraUser(siteUrl),
+          listVisibleIncidents(),
         ]);
-        for (const r of [spacesRes, userRes]) {
+        for (const r of [spacesRes, indexRes]) {
           if (r.status === 'rejected' && isNeedsAuthenticationError(r.reason)) {
             throw r.reason;
           }
@@ -244,10 +242,10 @@ resolver.define<{ issueKey?: string; strictIssueMatch?: boolean }, IssueInvestig
           issueKey,
           siteBaseUrl:
             siteUrl ??
-            (userRes.status === 'fulfilled' ? userRes.value.siteBaseUrl : undefined) ??
             (spacesRes.status === 'fulfilled'
               ? extractSiteOrigin(spacesRes.value.confluenceBaseUrl)
-              : undefined),
+              : undefined) ??
+            (await resolveSiteBaseUrl()),
           activeIncidentKey:
             indexRes.status === 'fulfilled' ? indexRes.value.activeIssueKey : undefined,
           incidents: indexRes.status === 'fulfilled' ? indexRes.value.incidents : [],
@@ -281,7 +279,6 @@ resolver.define<
     issueKey: seed.incidentIssueKey,
     cloudId,
     siteUrl,
-    strictIssueMatch: true,
   });
 
   return { seed, investigation, incidents };
@@ -304,7 +301,6 @@ resolver.define<
     issueKey: seed.incidentIssueKey,
     cloudId,
     siteUrl,
-    strictIssueMatch: true,
   });
 
   return { seed, investigation, incidents };
@@ -328,6 +324,7 @@ resolver.define<
     unitRecallCostUsd: payload.unitRecallCostUsd,
     priorDefectProbability: payload.priorDefectProbability,
     cloudId,
+    siteUrl: getContextSiteUrl(context),
   });
 });
 
@@ -338,7 +335,7 @@ resolver.define<
 resolver.define<
   { issueKey: string; evidenceId: string; candidateLot: string },
   SimulationResult
->('simulateResolution', async ({ payload }) => {
+>('simulateResolution', async ({ payload, context }) => {
   if (!payload?.evidenceId || !payload?.candidateLot) {
     throw new Error('Both `evidenceId` and `candidateLot` are required to run a simulation.');
   }
@@ -346,6 +343,7 @@ resolver.define<
     issueKey: payload.issueKey,
     evidenceId: payload.evidenceId,
     candidateLot: payload.candidateLot,
+    siteUrl: getContextSiteUrl(context),
   });
 });
 
@@ -401,6 +399,7 @@ resolver.define<
     rationale: payload.rationale ?? '',
     postJiraComment: payload.postJiraComment !== false,
     cloudId,
+    siteUrl: getContextSiteUrl(context),
   });
 });
 
@@ -470,9 +469,11 @@ resolver.define<{ issueKey: string }, { activeIssueKey?: string; incidents: Inci
   'deleteIncident',
   async ({ payload }) => {
     if (payload?.issueKey) {
+      // Throws when the current user may not view the Jira issue
+      await getJiraIssue(payload.issueKey);
       await deleteIncidentTopology(payload.issueKey);
     }
-    return listIncidentSummaries();
+    return listVisibleIncidents();
   }
 );
 
@@ -481,7 +482,7 @@ resolver.define<{ issueKey: string }, { activeIssueKey?: string; incidents: Inci
  */
 resolver.define<void, { activeIssueKey?: string; incidents: IncidentSummaryItem[] }>(
   'listIncidents',
-  async () => listIncidentSummaries()
+  async () => listVisibleIncidents()
 );
 
 // Export UI Kit resolver handler and Rovo Agent / Atlassian MCP action handlers referenced in manifest.yml

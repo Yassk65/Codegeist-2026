@@ -10,6 +10,7 @@ import {
   buildCsvManifestTopology,
   parseBatchManifestCsv,
 } from '../engine/csvManifest';
+import { buildLotReference, classifyLot, parseLotCodeList } from '../engine/lotEvidence';
 import {
   createConfluencePage,
   listConfluencePagesInSpace,
@@ -18,7 +19,6 @@ import {
 import {
   createDemoIncidentIssue,
   extractSiteOrigin,
-  getCurrentJiraUser,
   getJiraIssue,
   listJiraProjects,
   normalizeJiraIssueUrl,
@@ -133,7 +133,7 @@ export function buildProductionLogStorageHtml(
 
   const statusBanner = blueprint.isComplete
     ? `<ac:structured-macro ac:name="info"><ac:rich-text-body><p><strong>Complete Production Log</strong> — Tracked by LotLens for Jira incident <code>${escapeXml(incidentIssueKey)}</code>.</p></ac:rich-text-body></ac:structured-macro>`
-    : `<ac:structured-macro ac:name="warning"><ac:rich-text-body><p><strong>Missing Proof Flagged by LotLens</strong> — Replace <code>[MISSING]</code> in the <strong>${escapeXml(fieldKey)}</strong> row below with the verified plant lot code (e.g., <code>${escapeXml(cleanCode)}</code> or <code>${escapeXml(defectCode)}</code>), publish this page, then click <strong>Re-analyze</strong> in LotLens.</p></ac:rich-text-body></ac:structured-macro>`;
+    : `<ac:structured-macro ac:name="warning"><ac:rich-text-body><p><strong>Missing Proof Flagged by LotLens</strong> — Replace <code>${escapeXml(blueprint.capLotValue)}</code> in the <strong>${escapeXml(fieldKey)}</strong> row below with the verified plant lot code (e.g., <code>${escapeXml(cleanCode)}</code> or <code>${escapeXml(defectCode)}</code>), publish this page, then click <strong>Re-analyze</strong> in LotLens.</p></ac:rich-text-body></ac:structured-macro>`;
 
   return [
     statusBanner,
@@ -181,7 +181,7 @@ export function buildSunPeakTopology(params: {
   const now = new Date().toISOString();
   const pages = params.pagesByNodeId ?? {};
   const defectCode = (params.defectiveLotCode ?? 'B17').trim().toUpperCase();
-  const cleanCode = (params.cleanLotCode ?? 'B16').trim().toUpperCase();
+  const cleanCodes = parseLotCodeList(params.cleanLotCode ?? 'B16');
   const fieldKey = params.fieldKey?.trim() || 'Cap Lot';
   const factoryName = params.factoryName?.trim() || 'SunPeak Beverages — Plant #04 (Austin, TX)';
   const productName = params.productName?.trim() || 'Organic Mango & Citrus Juice 1L';
@@ -198,7 +198,7 @@ export function buildSunPeakTopology(params: {
       unit: 'caps',
       isDefectSource: true,
     },
-    {
+    ...cleanCodes.map((cleanCode): GraphNode => ({
       id: `CAP-${cleanCode}`,
       code: cleanCode,
       label: `${supplierName} — Lot ${cleanCode} (Certified Clean)`,
@@ -206,7 +206,7 @@ export function buildSunPeakTopology(params: {
       quantity: 12000,
       unit: 'caps',
       isClearedSource: true,
-    },
+    })),
     {
       id: 'BASE-M09',
       code: 'M09',
@@ -231,7 +231,7 @@ export function buildSunPeakTopology(params: {
     confluencePageTitle: pages[bp.nodeId]?.title ?? bp.titleSuffix,
     confluencePageUrl: pages[bp.nodeId]?.url,
     expectedFieldKey: fieldKey,
-    candidateInputLots: [defectCode, cleanCode],
+    candidateInputLots: [defectCode, ...cleanCodes.slice(0, 1)],
     priorDefectProbability: bp.priorDefectProbability,
     ownerHint: {
       role: bp.operatorRole,
@@ -333,7 +333,7 @@ export function buildSunPeakTopology(params: {
     productName,
     supplierName,
     defectiveLotCode: defectCode,
-    clearedLotCodes: [cleanCode],
+    clearedLotCodes: cleanCodes,
     unitRecallCostUsd: unitCost,
     currency: 'USD',
     confluenceSpaceId: params.confluenceSpaceId,
@@ -372,7 +372,7 @@ export function buildLinkedPagesTopology(params: {
 }): IncidentTopology {
   const now = new Date().toISOString();
   const defectCode = params.defectiveLotCode.trim().toUpperCase();
-  const cleanCode = params.cleanLotCode.trim().toUpperCase();
+  const cleanCodes = parseLotCodeList(params.cleanLotCode);
   const fieldKey = params.fieldKey.trim() || 'Cap Lot';
   const unitsPerRun =
     typeof params.unitsPerRun === 'number' && Number.isFinite(params.unitsPerRun) && params.unitsPerRun >= 100
@@ -389,7 +389,7 @@ export function buildLinkedPagesTopology(params: {
       unit: 'units',
       isDefectSource: true,
     },
-    {
+    ...cleanCodes.map((cleanCode): GraphNode => ({
       id: `RAW-${cleanCode}`,
       code: cleanCode,
       label: `${params.supplierName} — Lot ${cleanCode} (Certified Clean)`,
@@ -397,7 +397,7 @@ export function buildLinkedPagesTopology(params: {
       quantity: params.linkedPages.length * unitsPerRun,
       unit: 'units',
       isClearedSource: true,
-    },
+    })),
   ];
 
   const runNodes: GraphNode[] = params.linkedPages.map((page, index) => ({
@@ -413,7 +413,7 @@ export function buildLinkedPagesTopology(params: {
     confluencePageTitle: page.title,
     confluencePageUrl: page.url,
     expectedFieldKey: fieldKey,
-    candidateInputLots: [defectCode, cleanCode],
+    candidateInputLots: [defectCode, ...cleanCodes.slice(0, 1)],
     priorDefectProbability: 0.5,
     ownerHint: {
       role: `Line ${index + 1} Quality Lead`,
@@ -496,7 +496,7 @@ export function buildLinkedPagesTopology(params: {
     productName: params.productName,
     supplierName: params.supplierName,
     defectiveLotCode: defectCode,
-    clearedLotCodes: [cleanCode],
+    clearedLotCodes: cleanCodes,
     unitRecallCostUsd: params.unitRecallCostUsd,
     currency: 'USD',
     confluenceSpaceId: params.confluenceSpaceId,
@@ -518,7 +518,6 @@ export function buildLinkedPagesTopology(params: {
  * (2 complete, 2 with [MISSING]) + stores the 12,000-bottle DAG topology in Forge KVS.
  */
 export async function seedDemoScenario(input: SeedDemoInput = {}): Promise<SeedDemoResult> {
-  const currentUser = await getCurrentJiraUser(input.siteUrl);
   const { spaces, confluenceBaseUrl } = await listConfluenceSpaces();
 
   if (spaces.length === 0) {
@@ -531,7 +530,7 @@ export async function seedDemoScenario(input: SeedDemoInput = {}): Promise<SeedD
     (input.spaceId ? spaces.find((s) => s.id === input.spaceId) : undefined) ?? spaces[0];
 
   const siteBaseUrl =
-    (await resolveSiteBaseUrl(input.siteUrl ?? currentUser.siteBaseUrl)) ??
+    (await resolveSiteBaseUrl(input.siteUrl)) ??
     extractSiteOrigin(confluenceBaseUrl);
 
   const factoryName = 'SunPeak Beverages — Plant #04 (Austin, TX)';
@@ -648,7 +647,8 @@ export async function createCustomInvestigation(
   const productName = input.productName.trim();
   const supplierName = input.supplierName.trim() || 'Tier-1 Component Supplier';
   const defectiveLotCode = input.defectiveLotCode.trim().toUpperCase();
-  const cleanLotCode = input.cleanLotCode.trim().toUpperCase();
+  const certifiedCleanLots = parseLotCodeList(input.cleanLotCode);
+  const cleanLotCode = certifiedCleanLots[0];
   const fieldKey = input.fieldKey.trim() || 'Cap Lot';
   const unitRecallCostUsd =
     Number.isFinite(input.unitRecallCostUsd) && input.unitRecallCostUsd > 0
@@ -660,11 +660,12 @@ export async function createCustomInvestigation(
       'Facility name, product name, defective lot code, and certified clean lot code are all required.'
     );
   }
-  if (defectiveLotCode === cleanLotCode) {
-    throw new Error('Defective lot code and clean lot code must be distinct.');
+  // classifyLot ignores spacing and punctuation, so "B-17" cannot be certified while B17 is defective
+  const defectOnly = buildLotReference(defectiveLotCode, []);
+  if (certifiedCleanLots.some((code) => classifyLot(code, defectOnly) === 'DEFECTIVE')) {
+    throw new Error('Defective lot code and clean lot codes must be distinct.');
   }
 
-  const currentUser = await getCurrentJiraUser(input.siteUrl);
   const { spaces, confluenceBaseUrl } = await listConfluenceSpaces();
   const chosenSpace = spaces.find((s) => s.id === input.spaceId) ?? spaces[0];
   if (!chosenSpace) {
@@ -672,7 +673,7 @@ export async function createCustomInvestigation(
   }
 
   const siteBaseUrl =
-    (await resolveSiteBaseUrl(input.siteUrl ?? currentUser.siteBaseUrl)) ??
+    (await resolveSiteBaseUrl(input.siteUrl)) ??
     extractSiteOrigin(confluenceBaseUrl);
 
   let incidentIssueKey: string;
@@ -755,8 +756,10 @@ export async function createCustomInvestigation(
         operatorRole: 'Shift Production Lead',
         notes: run.isComplete
           ? `Imported from ERP/MES batch manifest with ${fieldKey} = ${run.lotValue}.`
+          : run.isLotUnclear
+          ? `ERP/MES batch manifest gives several or unclear ${fieldKey} values for this run (${run.lotValue}). Verify the shop-floor lot, then enter one single lot code above.`
           : `Imported from ERP/MES batch manifest with missing ${fieldKey}. Verify shop-floor lot (${cleanLotCode} or ${defectiveLotCode}) directly in LotLens or Confluence.`,
-        priorDefectProbability: run.lotValue === defectiveLotCode ? 1.0 : run.isComplete ? 0.0 : 0.5,
+        priorDefectProbability: 0.5, // unused by the page; the topology computes the real prior
       };
 
       const pageTitle = `[LotLens ${incidentIssueKey}] ${run.runCode} — ${productName}`;
@@ -798,7 +801,7 @@ export async function createCustomInvestigation(
       productName,
       supplierName,
       defectiveLotCode,
-      cleanLotCode,
+      cleanLotCode: certifiedCleanLots.join(', '),
       fieldKey,
       unitRecallCostUsd,
       confluenceSpaceId: chosenSpace.id,
@@ -843,7 +846,7 @@ export async function createCustomInvestigation(
       productName,
       supplierName,
       defectiveLotCode,
-      cleanLotCode,
+      cleanLotCode: certifiedCleanLots.join(', '),
       fieldKey,
       unitRecallCostUsd,
       unitsPerRun: input.unitsPerRun,
@@ -929,7 +932,7 @@ export async function createCustomInvestigation(
     productName,
     supplierName,
     defectiveLotCode,
-    cleanLotCode,
+    cleanLotCode: certifiedCleanLots.join(', '),
     fieldKey,
     unitRecallCostUsd,
     isCustom: true,

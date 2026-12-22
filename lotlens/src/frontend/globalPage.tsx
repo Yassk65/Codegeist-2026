@@ -138,7 +138,6 @@ const GlobalPageApp: React.FC = () => {
     try {
       const res = (await invoke<GetInvestigationResponse>('getInvestigation', {
         issueKey,
-        strictIssueMatch: true,
       })) as GetInvestigationResponse;
       if (res.configured && res.investigation) {
         setInvestigation(res.investigation);

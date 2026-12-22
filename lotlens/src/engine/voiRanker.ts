@@ -2,6 +2,7 @@ import {
   CounterfactualBranch,
   CounterfactualPalletImpact,
   IncidentTopology,
+  LotOutcomeKind,
   NodeEvaluation,
   ParsedConfluenceRecord,
   RankedMissingEvidence,
@@ -10,9 +11,9 @@ import {
   URGENCY_WEIGHTS,
   UrgencyLevel,
 } from '../types/graph';
+import { buildLotReference, classifyLot, normalizeLotCode } from './lotEvidence';
 import {
   deriveEvidenceId,
-  normalizeLotCode,
   propagateGraph,
   PropagationOutput,
   roundCurrency,
@@ -65,10 +66,13 @@ function evaluateBranch(
   candidateLotCode: string,
   probability: number
 ): { branch: CounterfactualBranch; simulated: PropagationOutput } {
-  const defectCode = normalizeLotCode(topology.defectiveLotCode);
   const normalizedCandidate = normalizeLotCode(candidateLotCode) ?? candidateLotCode.toUpperCase();
-  const outcomeKind: 'DEFECTIVE' | 'CLEARED' =
-    defectCode !== null && normalizedCandidate === defectCode ? 'DEFECTIVE' : 'CLEARED';
+  const verdict = classifyLot(
+    normalizedCandidate,
+    buildLotReference(topology.defectiveLotCode, topology.clearedLotCodes)
+  );
+  const outcomeKind: LotOutcomeKind =
+    verdict === 'DEFECTIVE' ? 'DEFECTIVE' : verdict === 'CLEAN' ? 'CLEARED' : 'UNRESOLVED';
 
   const simulated = propagateGraph(topology, parsedRecordsByNodeId, {
     overrides: { [nodeId]: normalizedCandidate },
@@ -224,6 +228,10 @@ export function rankMissingEvidence(
     const defectBranch = branches.find((b) => b.outcomeKind === 'DEFECTIVE');
 
     const reasonParts: string[] = [];
+    if (runEval.resolvedLotCode !== null || runEval.record?.unclearLotText) {
+      // Something is written in the log, so say why it is still not accepted as proof
+      reasonParts.push(...runEval.reasons);
+    }
     reasonParts.push(
       `Resolves ${fmtNum(expectedResolvedBottles)} expected btl (up to ${fmtNum(maxResolvedBottles)} btl)`
     );
@@ -371,9 +379,11 @@ export function simulateSingleResolution(
       : 'no pallets change status.';
 
   const summaryText =
-    branch.outcomeKind === 'CLEARED'
-      ? `If ${targetRun.node.code} confirms clean lot ${normalizedLot}: ${fmtNum(deltaClearedBottles)} bottles are cleared from recall (${fmtUsd(avoidedRecallCostDeltaUsd)} saved). Transitions: ${transitionSummary}.`
-      : `If ${targetRun.node.code} confirms defective lot ${normalizedLot}: ${fmtNum(deltaConfirmedBottles)} additional bottles are confirmed contaminated (uncertainty reduced by ${fmtNum(Math.abs(deltaUncertainBottles))} bottles). Transitions: ${transitionSummary}.`;
+    branch.outcomeKind === 'UNRESOLVED'
+      ? `If ${targetRun.node.code} reports lot ${normalizedLot}: nothing is cleared, because this lot is neither the defective lot nor on the certified clean list. The run stays on hold.`
+      : branch.outcomeKind === 'CLEARED'
+        ? `If ${targetRun.node.code} confirms clean lot ${normalizedLot}: ${fmtNum(deltaClearedBottles)} bottles are cleared from recall (${fmtUsd(avoidedRecallCostDeltaUsd)} saved). Transitions: ${transitionSummary}.`
+        : `If ${targetRun.node.code} confirms defective lot ${normalizedLot}: ${fmtNum(deltaConfirmedBottles)} additional bottles are confirmed contaminated (uncertainty reduced by ${fmtNum(Math.abs(deltaUncertainBottles))} bottles). Transitions: ${transitionSummary}.`;
 
   return {
     incidentIssueKey: topology.incidentIssueKey,

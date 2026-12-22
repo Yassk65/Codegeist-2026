@@ -13,7 +13,7 @@ When a packaging or component supplier reports a defective batch (for example, f
 
 **LotLens** turns connected Atlassian context across **Jira, Confluence, Teamwork Graph, Rovo, and MCP** into an actionable, human-in-the-loop quality containment cockpit:
 
-1. **Deterministic Tri-State Propagation on Production DAGs (`CONFIRMED` | `UNCERTAIN` | `CLEARED`):** Models supplier raw lots → Confluence shift logs → finished goods pallets, enforcing the food-safety precautionary lattice (`CONFIRMED > UNCERTAIN > CLEARED`) including **mixed pallets** blending multiple shifts.
+1. **Deterministic Tri-State Propagation on Production DAGs (`CONFIRMED` | `UNCERTAIN` | `CLEARED`):** Models supplier raw lots → Confluence shift logs → finished goods pallets, enforcing the food-safety precautionary lattice (`CONFIRMED > UNCERTAIN > CLEARED`) including **mixed pallets** blending multiple shifts. Only a lot on the **certified clean list** clears product: a blank, unclear (`B16 / B17`), conflicting, or unknown lot keeps it on hold until somebody verifies it.
 2. **Urgency-Weighted Value of Information (VOI) Proof Ranking:** Runs counterfactual simulations (`B16` vs. `B17`) weighted by shipping cutoff urgency (`CRITICAL < 4h` → `2.0x`, `HIGH < 8h` → `1.6x`) to mathematically prove **which single missing record should be verified first**.
 3. **Live 4-Query Atlassian Teamwork Graph Integration:** Calls `api.asUser().requestTeamworkGraph(...)` with curated GraphQL queries (`atlassianUserContent`, `atlassianTeamsBySpace`, `atlassianTeamMembers`, `jiraWorkItemHierarchy`) to discover proof owners, owning teams, and linked Jira work items — with transparent Confluence REST v2 / Jira REST v3 fallbacks when newly created pages are still indexing.
 4. **Live Bi-Directional Confluence v2 Loop & Live Jira Orchestration:** Reads real Confluence pages (`/wiki/api/v2/pages`), detects manual edits live, supports **inline shop-floor proof recording** (`PUT /wiki/api/v2/pages/{id}`, incrementing page versions + appending audit macros), creates real linked & assigned Jira verification tickets in 1 click, and **syncs live Jira ticket statuses** (`To Do` / `In Progress` / `Done`) directly onto proof cards.
@@ -52,6 +52,7 @@ lotlens/
 │   ├── index.ts                      # UI Kit resolvers + Rovo/MCP action handler exports
 │   ├── types/graph.ts                # Strict TypeScript domain models (DAG, VOI, TWG, Decisions)
 │   ├── engine/
+│   │   ├── lotEvidence.ts            # Food-safety rules: what a hand-typed lot value actually proves
 │   │   ├── propagator.ts             # Kahn DAG topological sort + tri-state precautionary propagation
 │   │   ├── voiRanker.ts              # Counterfactual branching + urgency-weighted VOI + What-If simulator
 │   │   ├── csvManifest.ts            # ERP/MES CSV batch genealogy parser + automatic mixed-pallet detector
@@ -60,6 +61,7 @@ lotlens/
 │   │   ├── confluenceService.ts      # Confluence REST v2 read/create/PUT write-back + Official Audit Report HTML
 │   │   ├── jiraService.ts            # Jira REST v3 issues, links, live status sync, and ADF audit comments
 │   │   ├── teamworkGraphService.ts   # 4 real TWG GraphQL curated queries + documented fallbacks
+│   │   ├── incidentAccess.ts         # Jira permission check in front of every stored incident
 │   │   ├── storageService.ts         # Forge KVS persistence + automatic v1->v2 schema migration
 │   │   └── demoSeeder.ts             # ERP/MES CSV importer, Custom Builder & 1-Click SunPeak Sample Seeder
 │   ├── rovo/actions.ts               # 4 deterministic Rovo / MCP action handlers + Confluence write-back & audit publish
@@ -76,7 +78,10 @@ lotlens/
 │           ├── WhatIfSimulator.tsx   # Read-only counterfactual simulator with dynamic next-VOI preview
 │           ├── DecisionSignOff.tsx   # Quality Sign-Off + Confluence Official Audit Dossier export + live cost tuning
 │           └── CustomInvestigationBuilder.tsx # 3-mode builder (ERP/MES CSV, Existing Confluence Pages, 4-Shift Template)
-└── tests/engine.test.ts              # 18 Vitest unit tests (DAG, VOI, CSV import, Confluence write-back, audit report)
+└── tests/
+    ├── engine.test.ts                # DAG, VOI, CSV import, Confluence write-back, audit report
+    ├── lotSafety.test.ts             # Unclear, conflicting and unknown lots never clear a pallet
+    └── incidentAccess.test.ts        # Jira permissions, strict issue keys, per-site links
 ```
 
 ---
@@ -97,9 +102,9 @@ lotlens/
 
 ```bash
 cd lotlens
-npm install
+npm ci               # Installs the exact versions from package-lock.json
 npm run typecheck    # Strict TypeScript check (tsc --noEmit)
-npm test             # 18 unit tests via Vitest
+npm test             # Unit tests via Vitest
 forge lint           # Manifest & Forge platform validation
 ```
 
