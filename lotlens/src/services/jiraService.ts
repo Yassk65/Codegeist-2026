@@ -103,15 +103,71 @@ interface JiraCommentResponse {
   id: string;
 }
 
-function extractOrigin(selfUrl?: string): string | undefined {
-  if (!selfUrl) {
+interface JiraServerInfoResponse {
+  baseUrl?: string;
+}
+
+let cachedServerBaseUrl: string | undefined;
+
+export function extractSiteOrigin(url?: string): string | undefined {
+  if (!url) {
     return undefined;
   }
   try {
-    return new URL(selfUrl).origin;
+    const parsed = new URL(url);
+    if (parsed.hostname.toLowerCase() === 'api.atlassian.com') {
+      return undefined;
+    }
+    return parsed.origin;
   } catch {
     return undefined;
   }
+}
+
+export function normalizeJiraIssueUrl(
+  issueKey: string,
+  storedUrl: string | undefined,
+  siteBaseUrl?: string
+): string {
+  const cleanOrigin = extractSiteOrigin(siteBaseUrl) ?? extractSiteOrigin(storedUrl);
+  if (cleanOrigin) {
+    return `${cleanOrigin}/browse/${issueKey}`;
+  }
+  if (storedUrl && !storedUrl.includes('api.atlassian.com')) {
+    return storedUrl;
+  }
+  return `/browse/${issueKey}`;
+}
+
+/**
+ * Resolves the real customer-facing Atlassian Cloud site origin (e.g., https://lotlens.atlassian.net),
+ * never returning Forge's internal https://api.atlassian.com gateway origin.
+ */
+export async function resolveSiteBaseUrl(preferredSiteUrl?: string): Promise<string | undefined> {
+  const preferredOrigin = extractSiteOrigin(preferredSiteUrl);
+  if (preferredOrigin) {
+    cachedServerBaseUrl = preferredOrigin;
+    return preferredOrigin;
+  }
+  if (cachedServerBaseUrl) {
+    return cachedServerBaseUrl;
+  }
+  try {
+    const resp = await api.asUser().requestJira(route`/rest/api/3/serverInfo`, {
+      headers: { Accept: 'application/json' },
+    });
+    if (resp.ok) {
+      const info = (await resp.json()) as JiraServerInfoResponse;
+      const origin = extractSiteOrigin(info.baseUrl);
+      if (origin) {
+        cachedServerBaseUrl = origin;
+        return origin;
+      }
+    }
+  } catch {
+    // Non-fatal fallback
+  }
+  return undefined;
 }
 
 function buildAdfParagraph(text: string): Record<string, unknown> {
@@ -171,10 +227,13 @@ export function getDecisionLabel(decision: QualityDecisionType): string {
 /**
  * Fetches the currently authenticated Jira user and extracts the Atlassian site base URL.
  */
-export async function getCurrentJiraUser(): Promise<JiraUserSummary> {
-  const response = await api.asUser().requestJira(route`/rest/api/3/myself`, {
-    headers: { Accept: 'application/json' },
-  });
+export async function getCurrentJiraUser(preferredSiteUrl?: string): Promise<JiraUserSummary> {
+  const [response, resolvedSiteBase] = await Promise.all([
+    api.asUser().requestJira(route`/rest/api/3/myself`, {
+      headers: { Accept: 'application/json' },
+    }),
+    resolveSiteBaseUrl(preferredSiteUrl),
+  ]);
 
   if (!response.ok) {
     const errText = await response.text();
@@ -186,7 +245,7 @@ export async function getCurrentJiraUser(): Promise<JiraUserSummary> {
     accountId: data.accountId,
     displayName: data.displayName,
     emailAddress: data.emailAddress,
-    siteBaseUrl: extractOrigin(data.self),
+    siteBaseUrl: resolvedSiteBase ?? extractSiteOrigin(data.self),
   };
 }
 
@@ -212,7 +271,7 @@ export async function getJiraUserByAccountId(accountId: string): Promise<JiraUse
     accountId: data.accountId,
     displayName: data.displayName,
     emailAddress: data.emailAddress,
-    siteBaseUrl: extractOrigin(data.self),
+    siteBaseUrl: extractSiteOrigin(data.self) ?? cachedServerBaseUrl,
   };
 }
 
@@ -267,7 +326,7 @@ export async function getJiraIssue(issueKey: string): Promise<JiraIssueSummary> 
     statusName: data.fields.status?.name,
     assignee: data.fields.assignee ?? undefined,
     reporter: data.fields.reporter ?? undefined,
-    siteBaseUrl: extractOrigin(data.self),
+    siteBaseUrl: extractSiteOrigin(data.self) ?? cachedServerBaseUrl,
   };
 }
 
@@ -382,11 +441,11 @@ export async function createDemoIncidentIssue(params: {
   }
 
   const created = (await response.json()) as JiraCreateIssueResponse;
-  const origin = params.siteBaseUrl ?? extractOrigin(created.self) ?? '';
+  const origin = await resolveSiteBaseUrl(params.siteBaseUrl ?? created.self);
   return {
     issueId: created.id,
     issueKey: created.key,
-    issueUrl: origin ? `${origin}/browse/${created.key}` : `/browse/${created.key}`,
+    issueUrl: normalizeJiraIssueUrl(created.key, undefined, origin),
   };
 }
 
@@ -549,14 +608,15 @@ export async function createVerificationTaskIssue(params: {
     await linkVerificationIssue(parentIssue.key, created.key);
   }
 
-  const origin =
-    params.siteBaseUrl ?? parentIssue.siteBaseUrl ?? extractOrigin(created.self) ?? '';
+  const origin = await resolveSiteBaseUrl(
+    params.siteBaseUrl ?? parentIssue.siteBaseUrl ?? created.self
+  );
 
   return {
     evidenceId: params.evidence.evidenceId,
     nodeId: params.evidence.nodeId,
     issueKey: created.key,
-    issueUrl: origin ? `${origin}/browse/${created.key}` : `/browse/${created.key}`,
+    issueUrl: normalizeJiraIssueUrl(created.key, undefined, origin),
     summary,
     assigneeName: params.owner.displayName,
     assigneeAccountId,
@@ -631,7 +691,8 @@ export async function postQualityDecisionAuditComment(params: {
  * always reflect real shop-floor progress (e.g., To Do -> In Progress -> Done).
  */
 export async function fetchLiveVerificationTasks(
-  storedTasks: Record<string, VerificationTaskRef> | undefined
+  storedTasks: Record<string, VerificationTaskRef> | undefined,
+  siteBaseUrl?: string
 ): Promise<Record<string, VerificationTaskRef>> {
   if (!storedTasks) {
     return {};
@@ -641,21 +702,25 @@ export async function fetchLiveVerificationTasks(
     return {};
   }
 
+  const resolvedOrigin = await resolveSiteBaseUrl(siteBaseUrl);
+
   const refreshed = await Promise.all(
     entries.map(async ([evidenceId, task]) => {
+      const healedUrl = normalizeJiraIssueUrl(task.issueKey, task.issueUrl, resolvedOrigin);
       try {
         const liveIssue = await getJiraIssue(task.issueKey);
         return [
           evidenceId,
           {
             ...task,
+            issueUrl: healedUrl,
             status: liveIssue.statusName ?? task.status ?? 'Open',
             assigneeName: liveIssue.assignee?.displayName ?? task.assigneeName,
             assigneeAccountId: liveIssue.assignee?.accountId ?? task.assigneeAccountId,
           },
         ] as const;
       } catch {
-        return [evidenceId, task] as const;
+        return [evidenceId, { ...task, issueUrl: healedUrl }] as const;
       }
     })
   );

@@ -23,7 +23,12 @@ import {
   createCustomInvestigation,
   seedDemoScenario,
 } from './services/demoSeeder';
-import { getCurrentJiraUser, listJiraProjects } from './services/jiraService';
+import {
+  extractSiteOrigin,
+  getCurrentJiraUser,
+  listJiraProjects,
+  resolveSiteBaseUrl,
+} from './services/jiraService';
 import { deleteIncidentTopology, listIncidentSummaries } from './services/storageService';
 import {
   analyzeGraphAction,
@@ -63,6 +68,7 @@ export interface IssueInvestigationResponse {
 
 interface ResolverContextShape {
   cloudId?: string;
+  siteUrl?: string;
   extension?: {
     issue?: {
       key?: string;
@@ -78,6 +84,11 @@ function getContextIssueKey(context: unknown): string | undefined {
 function getContextCloudId(context: unknown): string | undefined {
   const ctx = context as ResolverContextShape | undefined;
   return ctx?.cloudId;
+}
+
+function getContextSiteUrl(context: unknown): string | undefined {
+  const ctx = context as ResolverContextShape | undefined;
+  return extractSiteOrigin(ctx?.siteUrl);
 }
 
 function isNeedsAuthenticationError(err: unknown): boolean {
@@ -101,14 +112,15 @@ function isNeedsAuthenticationError(err: unknown): boolean {
  * Loads Jira projects, Confluence spaces, and tracked LotLens incidents for the Global Page
  * and Investigation Builder controls.
  */
-resolver.define<void, BootstrapOptionsResponse>('getBootstrapOptions', async () => {
+resolver.define<void, BootstrapOptionsResponse>('getBootstrapOptions', async ({ context }) => {
+  const contextSiteUrl = getContextSiteUrl(context);
   console.log('[LotLens] getBootstrapOptions invoked');
   const warnings: string[] = [];
 
   const [projectsResult, spacesResult, userResult, indexResult] = await Promise.allSettled([
     listJiraProjects(),
     listConfluenceSpaces(),
-    getCurrentJiraUser(),
+    getCurrentJiraUser(contextSiteUrl),
     listIncidentSummaries(),
   ]);
 
@@ -138,6 +150,15 @@ resolver.define<void, BootstrapOptionsResponse>('getBootstrapOptions', async () 
 
   const currentUser = userResult.status === 'fulfilled' ? userResult.value : undefined;
   const index = indexResult.status === 'fulfilled' ? indexResult.value : { incidents: [] };
+  const confluenceOrigin =
+    spacesResult.status === 'fulfilled'
+      ? extractSiteOrigin(spacesResult.value.confluenceBaseUrl)
+      : undefined;
+  const resolvedSiteBaseUrl =
+    contextSiteUrl ??
+    currentUser?.siteBaseUrl ??
+    confluenceOrigin ??
+    (await resolveSiteBaseUrl());
 
   console.log(
     `[LotLens] getBootstrapOptions returning ${projects.length} projects, ${spaces.length} spaces, ${index.incidents.length} incidents`
@@ -147,7 +168,7 @@ resolver.define<void, BootstrapOptionsResponse>('getBootstrapOptions', async () 
     projects,
     spaces,
     currentUserName: currentUser?.displayName,
-    siteBaseUrl: currentUser?.siteBaseUrl,
+    siteBaseUrl: resolvedSiteBaseUrl,
     activeIssueKey: index.activeIssueKey,
     incidents: index.incidents,
     warnings,
@@ -160,12 +181,12 @@ resolver.define<void, BootstrapOptionsResponse>('getBootstrapOptions', async () 
  */
 resolver.define<{ spaceId: string }, { pages: ConfluencePageOption[] }>(
   'listSpacePages',
-  async ({ payload }) => {
+  async ({ payload, context }) => {
     if (!payload?.spaceId) {
       return { pages: [] };
     }
-    const currentUser = await getCurrentJiraUser().catch(() => undefined);
-    const pages = await listConfluencePagesInSpace(payload.spaceId, currentUser?.siteBaseUrl);
+    const siteBaseUrl = await resolveSiteBaseUrl(getContextSiteUrl(context));
+    const pages = await listConfluencePagesInSpace(payload.spaceId, siteBaseUrl);
     return { pages };
   }
 );
@@ -179,6 +200,7 @@ resolver.define<{ issueKey?: string; strictIssueMatch?: boolean }, IssueInvestig
   async ({ payload, context }) => {
     const issueKey = payload?.issueKey ?? getContextIssueKey(context) ?? '';
     const cloudId = getContextCloudId(context);
+    const siteUrl = getContextSiteUrl(context);
     const strictIssueMatch = payload?.strictIssueMatch ?? Boolean(getContextIssueKey(context));
     console.log(`[LotLens] getInvestigation invoked for issueKey="${issueKey}"`);
 
@@ -186,6 +208,7 @@ resolver.define<{ issueKey?: string; strictIssueMatch?: boolean }, IssueInvestig
       const { investigation, incidents, siteBaseUrl } = await executeLiveInvestigation({
         issueKey: issueKey || undefined,
         cloudId,
+        siteUrl,
         strictIssueMatch,
       });
 
@@ -208,7 +231,7 @@ resolver.define<{ issueKey?: string; strictIssueMatch?: boolean }, IssueInvestig
         const [spacesRes, indexRes, userRes] = await Promise.allSettled([
           listConfluenceSpaces(),
           listIncidentSummaries(),
-          getCurrentJiraUser(),
+          getCurrentJiraUser(siteUrl),
         ]);
         for (const r of [spacesRes, userRes]) {
           if (r.status === 'rejected' && isNeedsAuthenticationError(r.reason)) {
@@ -219,7 +242,12 @@ resolver.define<{ issueKey?: string; strictIssueMatch?: boolean }, IssueInvestig
         return {
           configured: false,
           issueKey,
-          siteBaseUrl: userRes.status === 'fulfilled' ? userRes.value.siteBaseUrl : undefined,
+          siteBaseUrl:
+            siteUrl ??
+            (userRes.status === 'fulfilled' ? userRes.value.siteBaseUrl : undefined) ??
+            (spacesRes.status === 'fulfilled'
+              ? extractSiteOrigin(spacesRes.value.confluenceBaseUrl)
+              : undefined),
           activeIncidentKey:
             indexRes.status === 'fulfilled' ? indexRes.value.activeIssueKey : undefined,
           incidents: indexRes.status === 'fulfilled' ? indexRes.value.incidents : [],
@@ -241,15 +269,18 @@ resolver.define<
   { seed: SeedDemoResult; investigation: InvestigationResult; incidents: IncidentSummaryItem[] }
 >('seedDemoScenario', async ({ payload, context }) => {
   const cloudId = getContextCloudId(context);
+  const siteUrl = getContextSiteUrl(context);
   const seed = await seedDemoScenario({
     projectKey: payload?.projectKey,
     spaceId: payload?.spaceId,
     existingIssueKey: payload?.existingIssueKey,
+    siteUrl,
   });
 
   const { investigation, incidents } = await executeLiveInvestigation({
     issueKey: seed.incidentIssueKey,
     cloudId,
+    siteUrl,
     strictIssueMatch: true,
   });
 
@@ -266,11 +297,13 @@ resolver.define<
   { seed: SeedDemoResult; investigation: InvestigationResult; incidents: IncidentSummaryItem[] }
 >('createCustomInvestigation', async ({ payload, context }) => {
   const cloudId = getContextCloudId(context);
-  const seed = await createCustomInvestigation(payload);
+  const siteUrl = getContextSiteUrl(context);
+  const seed = await createCustomInvestigation({ ...payload, siteUrl });
 
   const { investigation, incidents } = await executeLiveInvestigation({
     issueKey: seed.incidentIssueKey,
     cloudId,
+    siteUrl,
     strictIssueMatch: true,
   });
 
@@ -325,12 +358,14 @@ resolver.define<
   { alreadyExists: boolean; task: VerificationTaskRef }
 >('createVerificationTask', async ({ payload, context }) => {
   const cloudId = getContextCloudId(context);
+  const siteUrl = getContextSiteUrl(context);
   const issueKey = payload?.issueKey ?? getContextIssueKey(context);
   const result = await executeCreateVerificationTask({
     issueKey,
     evidenceId: payload?.evidenceId,
     assigneeAccountId: payload?.assigneeAccountId,
     cloudId,
+    siteUrl,
   });
   return {
     alreadyExists: result.alreadyExists,
@@ -388,6 +423,7 @@ resolver.define<
   }
 >('recordVerifiedProof', async ({ payload, context }) => {
   const cloudId = getContextCloudId(context);
+  const siteUrl = getContextSiteUrl(context);
   const issueKey = payload?.issueKey ?? getContextIssueKey(context) ?? '';
   if (!issueKey || !payload?.nodeId || !payload?.verifiedLotCode) {
     throw new Error('`issueKey`, `nodeId`, and `verifiedLotCode` are required to record proof.');
@@ -398,6 +434,7 @@ resolver.define<
     verifiedLotCode: payload.verifiedLotCode,
     verificationNote: payload.verificationNote,
     cloudId,
+    siteUrl,
   });
 });
 
@@ -414,6 +451,7 @@ resolver.define<
   }
 >('publishAuditReport', async ({ payload, context }) => {
   const cloudId = getContextCloudId(context);
+  const siteUrl = getContextSiteUrl(context);
   const issueKey = payload?.issueKey ?? getContextIssueKey(context) ?? '';
   if (!issueKey) {
     throw new Error('`issueKey` is required to publish the Confluence audit report.');
@@ -421,6 +459,7 @@ resolver.define<
   return executePublishAuditReport({
     issueKey,
     cloudId,
+    siteUrl,
   });
 });
 

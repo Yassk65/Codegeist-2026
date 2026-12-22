@@ -369,11 +369,13 @@ export interface SeedDemoInput {
   projectKey?: string;
   spaceId?: string;
   existingIssueKey?: string;
+  siteUrl?: string;
 }
 
 export interface CustomInvestigationInput {
   projectKey?: string;
   existingIssueKey?: string;
+  siteUrl?: string;
   spaceId: string;
   factoryName: string;
   productName: string;

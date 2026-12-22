@@ -19,6 +19,10 @@ import {
   SAMPLE_PHARMA_CSV,
 } from '../src/engine/csvManifest';
 import {
+  extractSiteOrigin,
+  normalizeJiraIssueUrl,
+} from '../src/services/jiraService';
+import {
   buildLinkedPagesTopology,
   buildProductionLogStorageHtml,
   buildSunPeakTopology,
@@ -589,5 +593,25 @@ describe('Hybrid Product Workflows — ERP/MES CSV Import, Confluence Write-Back
     expect(html).toContain('PAL-05');
     expect(html).toContain('(Mixed Pallet)');
     expect(html).toContain('$15,000');
+  });
+
+  it('never leaks api.atlassian.com in Jira URLs and decodes named HTML entities like &mdash;', () => {
+    expect(extractSiteOrigin('https://api.atlassian.com/ex/jira/123/rest/api/3/myself')).toBeUndefined();
+    expect(extractSiteOrigin('https://lotlens.atlassian.net/wiki')).toBe('https://lotlens.atlassian.net');
+
+    // Automatically heals previously saved broken api.atlassian.com links
+    expect(
+      normalizeJiraIssueUrl(
+        'KAN-10',
+        'https://api.atlassian.com/browse/KAN-10',
+        'https://lotlens.atlassian.net'
+      )
+    ).toBe('https://lotlens.atlassian.net/browse/KAN-10');
+
+    // Decodes &mdash; / &ndash; / hex entities cleanly in Confluence operator fields
+    const htmlWithMdash =
+      '<table><tbody><tr><td>Cap Lot</td><td>[MISSING]</td></tr><tr><td>Operator / Shift Lead</td><td>Elena Rostova &mdash; Line 1 Afternoon Shift Lead</td></tr></tbody></table>';
+    const parsed = parseProductionRecordHtml(htmlWithMdash, 'Cap Lot');
+    expect(parsed.operatorMention).toBe('Elena Rostova — Line 1 Afternoon Shift Lead');
   });
 });

@@ -50,6 +50,7 @@ interface TwgWorkItemEdge {
   node?: {
     id?: string;
     key?: string;
+    title?: string;
     summary?: string;
     status?: { name?: string };
     issueType?: { name?: string };
@@ -187,65 +188,62 @@ async function querySpaceAndJiraTeamworkGraph(params: {
   if (params.cloudId && params.jiraIssueId) {
     const workItemAri = `ari:cloud:jira:${params.cloudId}:issue/${params.jiraIssueId}`;
     const seenKeys = new Set<string>();
-
-    for (const relationship of ['LINKED', 'CHILD'] as const) {
-      const hierarchyQuery = `
-        query LotLensJiraHierarchy($workItemId: ID!) {
-          jiraWorkItemHierarchy(
-            id: $workItemId
-            relationship: ${relationship}
-            first: 10
-          ) {
-            edges {
-              node {
-                ... on JiraWorkItem {
-                  id
-                  key
-                  summary
-                  status {
-                    name
-                  }
-                  issueType {
-                    name
-                  }
-                }
+    const hierarchyQuery = `
+      query LotLensJiraHierarchy($workItemId: ID!) {
+        jiraWorkItemHierarchy(
+          id: $workItemId
+          kinds: [CHILD, LINKED, BLOCKS, BLOCKED_BY]
+          first: 15
+        ) {
+          edges {
+            node {
+              ... on JiraWorkItem {
+                id
+                key
+                title
               }
             }
           }
         }
-      `;
-
-      try {
-        if (!queriesExecuted.includes('jiraWorkItemHierarchy')) {
-          queriesExecuted.push('jiraWorkItemHierarchy');
-        }
-        const resp = await api
-          .asUser()
-          .requestTeamworkGraph(hierarchyQuery, { workItemId: workItemAri });
-        if (resp.ok) {
-          const payload = (await resp.json()) as GraphQLPayload;
-          if (!payload.errors?.length) {
-            const conn = payload.data?.jiraWorkItemHierarchy as
-              | { edges?: TwgWorkItemEdge[] }
-              | undefined;
-            for (const edge of conn?.edges ?? []) {
-              const item = edge.node;
-              if (item?.key && !seenKeys.has(item.key)) {
-                seenKeys.add(item.key);
-                linkedJiraWorkItems.push({
-                  key: item.key,
-                  summary: item.summary ?? item.key,
-                  status: item.status?.name,
-                  issueType: item.issueType?.name,
-                  relationship,
-                });
-              }
-            }
-          }
-        }
-      } catch {
-        // Non-blocking hierarchy lookup
       }
+    `;
+
+    try {
+      queriesExecuted.push('jiraWorkItemHierarchy');
+      const resp = await api
+        .asUser()
+        .requestTeamworkGraph(hierarchyQuery, { workItemId: workItemAri });
+      if (resp.ok) {
+        const payload = (await resp.json()) as GraphQLPayload;
+        if (payload.errors?.length) {
+          console.warn(
+            `[LotLens] Teamwork Graph jiraWorkItemHierarchy notice: ${payload.errors[0].message ?? 'GraphQL error'}`
+          );
+          diagnostics.push(
+            `jiraWorkItemHierarchy: ${payload.errors[0].message ?? 'GraphQL error'}`
+          );
+        } else {
+          const conn = payload.data?.jiraWorkItemHierarchy as
+            | { edges?: TwgWorkItemEdge[] }
+            | undefined;
+          for (const edge of conn?.edges ?? []) {
+            const item = edge.node;
+            if (item?.key && !seenKeys.has(item.key)) {
+              seenKeys.add(item.key);
+              linkedJiraWorkItems.push({
+                key: item.key,
+                summary: item.title ?? item.summary ?? item.key,
+                status: item.status?.name,
+                issueType: item.issueType?.name,
+                relationship: 'LINKED',
+              });
+            }
+          }
+        }
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn(`[LotLens] jiraWorkItemHierarchy failed: ${msg.slice(0, 120)}`);
     }
 
     if (linkedJiraWorkItems.length > 0) {
@@ -286,7 +284,7 @@ async function queryUserPageSignal(params: {
     query LotLensUserContent($userId: ID!, $since: String!) {
       atlassianUserContent(
         userId: $userId
-        roles: [CREATED, WATCHED, MENTIONED]
+        roles: [CREATED, WATCHES, MENTIONED]
         since: $since
         first: 25
       ) {
@@ -310,6 +308,7 @@ async function queryUserPageSignal(params: {
     });
 
     if (!resp.ok) {
+      console.warn(`[LotLens] Teamwork Graph atlassianUserContent returned HTTP ${resp.status}`);
       return {
         executed: true,
         matchedOnPage: false,
@@ -320,6 +319,9 @@ async function queryUserPageSignal(params: {
 
     const payload = (await resp.json()) as GraphQLPayload;
     if (payload.errors?.length) {
+      console.warn(
+        `[LotLens] Teamwork Graph atlassianUserContent GraphQL error: ${payload.errors[0].message ?? 'unknown'}`
+      );
       return {
         executed: true,
         matchedOnPage: false,

@@ -143,6 +143,9 @@ const GlobalPageApp: React.FC = () => {
       if (res.configured && res.investigation) {
         setInvestigation(res.investigation);
         setSelectedIssueKey(res.investigation.incidentIssueKey);
+        if (res.siteBaseUrl) {
+          setSiteBaseUrl(res.siteBaseUrl);
+        }
         if (res.incidents) {
           setIncidents(res.incidents);
         }

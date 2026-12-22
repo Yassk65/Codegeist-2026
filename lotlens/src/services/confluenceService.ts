@@ -100,11 +100,23 @@ interface ResponseLike {
 function decodeHtmlEntities(input: string): string {
   return input
     .replace(/&nbsp;/gi, ' ')
+    .replace(/&mdash;/gi, '—')
+    .replace(/&ndash;/gi, '–')
+    .replace(/&hellip;/gi, '…')
+    .replace(/&lsquo;|&rsquo;/gi, "'")
+    .replace(/&ldquo;|&rdquo;/gi, '"')
+    .replace(/&bull;/gi, '•')
+    .replace(/&times;/gi, '×')
+    .replace(/&euro;/gi, '€')
     .replace(/&amp;/gi, '&')
     .replace(/&lt;/gi, '<')
     .replace(/&gt;/gi, '>')
     .replace(/&quot;/gi, '"')
     .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex: string) => {
+      const n = Number.parseInt(hex, 16);
+      return Number.isFinite(n) ? String.fromCharCode(n) : '';
+    })
     .replace(/&#(\d+);/g, (_m, code: string) => {
       const n = Number.parseInt(code, 10);
       return Number.isFinite(n) ? String.fromCharCode(n) : '';
@@ -293,10 +305,10 @@ function buildAbsoluteConfluenceUrl(
   links?: { webui?: string; base?: string }
 ): string {
   const webui = links?.webui ?? '';
-  if (links?.base && webui) {
+  if (links?.base && !links.base.includes('api.atlassian.com') && webui) {
     return `${links.base.replace(/\/$/, '')}${webui}`;
   }
-  if (siteBaseUrl && webui) {
+  if (siteBaseUrl && !siteBaseUrl.includes('api.atlassian.com') && webui) {
     const normalizedBase = siteBaseUrl.replace(/\/$/, '');
     const prefix = webui.startsWith('/wiki') ? '' : '/wiki';
     return `${normalizedBase}${prefix}${webui.startsWith('/') ? webui : `/${webui}`}`;

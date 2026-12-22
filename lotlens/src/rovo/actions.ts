@@ -26,6 +26,7 @@ import {
   getDecisionLabel,
   postAuditReportLinkComment,
   postQualityDecisionAuditComment,
+  resolveSiteBaseUrl,
 } from '../services/jiraService';
 import {
   getActiveIncidentTopology,
@@ -117,6 +118,7 @@ async function resolveTargetTopology(issueKey?: string): Promise<IncidentTopolog
 export async function executeLiveInvestigation(params: {
   issueKey?: string;
   cloudId?: string;
+  siteUrl?: string;
   strictIssueMatch?: boolean;
 }): Promise<{
   topology: IncidentTopology;
@@ -135,8 +137,7 @@ export async function executeLiveInvestigation(params: {
     topology = await resolveTargetTopology(params.issueKey);
   }
 
-  const currentUser = await getCurrentJiraUser().catch(() => undefined);
-  const siteBaseUrl = currentUser?.siteBaseUrl;
+  const siteBaseUrl = await resolveSiteBaseUrl(params.siteUrl);
 
   const { records, errors } = await fetchAllProductionRecords(topology, siteBaseUrl);
   const recordsByNodeId: Record<string, ParsedConfluenceRecord> = {};
@@ -157,7 +158,7 @@ export async function executeLiveInvestigation(params: {
       recordsByNodeId,
       cloudId: params.cloudId,
     }),
-    fetchLiveVerificationTasks(topology.verificationTasks),
+    fetchLiveVerificationTasks(topology.verificationTasks, siteBaseUrl),
   ]);
 
   const investigation = analyzeInvestigation({
@@ -216,6 +217,7 @@ export async function executeCreateVerificationTask(params: {
   evidenceId?: string;
   assigneeAccountId?: string;
   cloudId?: string;
+  siteUrl?: string;
 }): Promise<{
   alreadyExists: boolean;
   task: VerificationTaskRef;
@@ -224,6 +226,7 @@ export async function executeCreateVerificationTask(params: {
   const { topology, investigation, siteBaseUrl } = await executeLiveInvestigation({
     issueKey: params.issueKey,
     cloudId: params.cloudId,
+    siteUrl: params.siteUrl,
   });
 
   const targetEvidence = params.evidenceId
@@ -375,6 +378,7 @@ export async function executeRecordVerifiedProof(params: {
   verifiedLotCode: string;
   verificationNote?: string;
   cloudId?: string;
+  siteUrl?: string;
 }): Promise<{
   updatedPage: { pageId: string; title: string; url: string; versionNumber: number };
   verifiedLotCode: string;
@@ -405,19 +409,23 @@ export async function executeRecordVerifiedProof(params: {
     );
   }
 
-  const currentUser = await getCurrentJiraUser().catch(() => undefined);
+  const [currentUser, siteBaseUrl] = await Promise.all([
+    getCurrentJiraUser(params.siteUrl).catch(() => undefined),
+    resolveSiteBaseUrl(params.siteUrl),
+  ]);
   const updatedPage = await updateConfluenceProductionLot({
     pageId: targetNode.confluencePageId,
     fieldKey: targetNode.expectedFieldKey ?? 'Cap Lot',
     verifiedLotCode: normalizedLot,
     verifiedByName: currentUser?.displayName ?? 'Quality Manager',
     verificationNote: params.verificationNote?.trim() || undefined,
-    siteBaseUrl: currentUser?.siteBaseUrl,
+    siteBaseUrl: siteBaseUrl ?? currentUser?.siteBaseUrl,
   });
 
   const refreshed = await executeLiveInvestigation({
     issueKey: topology.incidentIssueKey,
     cloudId: params.cloudId,
+    siteUrl: siteBaseUrl,
     strictIssueMatch: true,
   });
 
@@ -436,6 +444,7 @@ export async function executeRecordVerifiedProof(params: {
 export async function executePublishAuditReport(params: {
   issueKey: string;
   cloudId?: string;
+  siteUrl?: string;
 }): Promise<{
   auditReport: PublishedAuditReportRef;
   investigation: InvestigationResult;
@@ -445,9 +454,10 @@ export async function executePublishAuditReport(params: {
     executeLiveInvestigation({
       issueKey: params.issueKey,
       cloudId: params.cloudId,
+      siteUrl: params.siteUrl,
       strictIssueMatch: true,
     }),
-    getCurrentJiraUser().catch(() => undefined),
+    getCurrentJiraUser(params.siteUrl).catch(() => undefined),
   ]);
 
   const publishedByName = currentUser?.displayName ?? 'Quality Manager';

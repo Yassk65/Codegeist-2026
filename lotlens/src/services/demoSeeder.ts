@@ -17,9 +17,12 @@ import {
 } from './confluenceService';
 import {
   createDemoIncidentIssue,
+  extractSiteOrigin,
   getCurrentJiraUser,
   getJiraIssue,
   listJiraProjects,
+  normalizeJiraIssueUrl,
+  resolveSiteBaseUrl,
 } from './jiraService';
 import { saveIncidentTopology } from './storageService';
 
@@ -515,7 +518,7 @@ export function buildLinkedPagesTopology(params: {
  * (2 complete, 2 with [MISSING]) + stores the 12,000-bottle DAG topology in Forge KVS.
  */
 export async function seedDemoScenario(input: SeedDemoInput = {}): Promise<SeedDemoResult> {
-  const currentUser = await getCurrentJiraUser();
+  const currentUser = await getCurrentJiraUser(input.siteUrl);
   const { spaces, confluenceBaseUrl } = await listConfluenceSpaces();
 
   if (spaces.length === 0) {
@@ -528,8 +531,8 @@ export async function seedDemoScenario(input: SeedDemoInput = {}): Promise<SeedD
     (input.spaceId ? spaces.find((s) => s.id === input.spaceId) : undefined) ?? spaces[0];
 
   const siteBaseUrl =
-    currentUser.siteBaseUrl ??
-    (confluenceBaseUrl ? new URL(confluenceBaseUrl).origin : undefined);
+    (await resolveSiteBaseUrl(input.siteUrl ?? currentUser.siteBaseUrl)) ??
+    extractSiteOrigin(confluenceBaseUrl);
 
   const factoryName = 'SunPeak Beverages — Plant #04 (Austin, TX)';
   const productName = 'Organic Mango & Citrus Juice 1L';
@@ -546,8 +549,7 @@ export async function seedDemoScenario(input: SeedDemoInput = {}): Promise<SeedD
     incidentIssueKey = existing.key;
     incidentIssueId = existing.id;
     incidentTitle = existing.summary || incidentTitle;
-    const origin = existing.siteBaseUrl ?? siteBaseUrl ?? '';
-    incidentIssueUrl = origin ? `${origin}/browse/${existing.key}` : `/browse/${existing.key}`;
+    incidentIssueUrl = normalizeJiraIssueUrl(existing.key, undefined, siteBaseUrl ?? existing.siteBaseUrl);
   } else {
     let projectKey = input.projectKey;
     if (!projectKey) {
@@ -662,7 +664,7 @@ export async function createCustomInvestigation(
     throw new Error('Defective lot code and clean lot code must be distinct.');
   }
 
-  const currentUser = await getCurrentJiraUser();
+  const currentUser = await getCurrentJiraUser(input.siteUrl);
   const { spaces, confluenceBaseUrl } = await listConfluenceSpaces();
   const chosenSpace = spaces.find((s) => s.id === input.spaceId) ?? spaces[0];
   if (!chosenSpace) {
@@ -670,8 +672,8 @@ export async function createCustomInvestigation(
   }
 
   const siteBaseUrl =
-    currentUser.siteBaseUrl ??
-    (confluenceBaseUrl ? new URL(confluenceBaseUrl).origin : undefined);
+    (await resolveSiteBaseUrl(input.siteUrl ?? currentUser.siteBaseUrl)) ??
+    extractSiteOrigin(confluenceBaseUrl);
 
   let incidentIssueKey: string;
   let incidentIssueId: string | undefined;
@@ -682,8 +684,7 @@ export async function createCustomInvestigation(
     const existing = await getJiraIssue(input.existingIssueKey);
     incidentIssueKey = existing.key;
     incidentIssueId = existing.id;
-    const origin = existing.siteBaseUrl ?? siteBaseUrl ?? '';
-    incidentIssueUrl = origin ? `${origin}/browse/${existing.key}` : `/browse/${existing.key}`;
+    incidentIssueUrl = normalizeJiraIssueUrl(existing.key, undefined, siteBaseUrl ?? existing.siteBaseUrl);
   } else {
     let projectKey = input.projectKey;
     if (!projectKey) {
