@@ -34,6 +34,14 @@ function highestUrgency(levels: UrgencyLevel[]): UrgencyLevel {
   );
 }
 
+function fmtNum(n: number): string {
+  return n.toLocaleString('en-US');
+}
+
+function fmtUsd(amount: number): string {
+  return `$${amount.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
+}
+
 /**
  * Evaluates a single counterfactual hypothesis for one missing evidence node
  * against a baseline propagation output.
@@ -100,7 +108,7 @@ function evaluateBranch(
     resolvedBottles,
     newlyConfirmedBottles,
     newlyClearedBottles,
-    avoidedRecallCostEur: roundCurrency(newlyClearedBottles * topology.unitRecallCostEur),
+    avoidedRecallCostUsd: roundCurrency(newlyClearedBottles * topology.unitRecallCostUsd),
     remainingUncertainBottles: simulated.metrics.uncertainBottles,
     urgencyWeightedReduction: Math.round(urgencyWeightedReduction),
     impactedPallets,
@@ -115,8 +123,8 @@ function evaluateBranch(
  * For every missing evidence e:
  *   VOI(e) = sum_{outcome b} P(b) * sum_{pallet p resolved by b} (quantity(p) * urgencyWeight(p))
  *
- * This mathematically prioritizes the proof that reduces the highest-urgency uncertainty
- * the fastest — naturally accounting for mixed pallets and imminent shipping deadlines.
+ * This mathematically prioritizes the proof that eliminates the highest-urgency uncertainty
+ * fastest — naturally accounting for mixed pallets and imminent shipping cutoffs.
  */
 export function rankMissingEvidence(
   topology: IncidentTopology,
@@ -180,11 +188,11 @@ export function rankMissingEvidence(
     const expectedClearedBottles = Math.round(
       branches.reduce((acc, b) => acc + b.probability * b.newlyClearedBottles, 0)
     );
-    const maxAvoidableRecallCostEur = roundCurrency(
-      Math.max(0, ...branches.map((b) => b.avoidedRecallCostEur))
+    const maxAvoidableRecallCostUsd = roundCurrency(
+      Math.max(0, ...branches.map((b) => b.avoidedRecallCostUsd))
     );
-    const expectedAvoidableRecallCostEur = roundCurrency(
-      branches.reduce((acc, b) => acc + b.probability * b.avoidedRecallCostEur, 0)
+    const expectedAvoidableRecallCostUsd = roundCurrency(
+      branches.reduce((acc, b) => acc + b.probability * b.avoidedRecallCostUsd, 0)
     );
     const voiScore = Math.round(
       branches.reduce((acc, b) => acc + b.probability * b.urgencyWeightedReduction, 0)
@@ -206,20 +214,20 @@ export function rankMissingEvidence(
 
     const reasonParts: string[] = [];
     reasonParts.push(
-      `Résout en moyenne ${expectedResolvedBottles.toLocaleString('fr-FR')} btl (max ${maxResolvedBottles.toLocaleString('fr-FR')} btl)`
+      `Resolves ${fmtNum(expectedResolvedBottles)} expected btl (up to ${fmtNum(maxResolvedBottles)} btl)`
     );
     if (clearedBranch && clearedBranch.newlyClearedBottles > 0) {
       reasonParts.push(
-        `sauve jusqu'à ${clearedBranch.newlyClearedBottles.toLocaleString('fr-FR')} btl (${clearedBranch.avoidedRecallCostEur.toLocaleString('fr-FR')} €) si ${clearedBranch.candidateLotCode}`
+        `saves up to ${fmtNum(clearedBranch.newlyClearedBottles)} btl (${fmtUsd(clearedBranch.avoidedRecallCostUsd)}) if ${clearedBranch.candidateLotCode}`
       );
     }
     if (defectBranch && touchesMixedPallet) {
       reasonParts.push(
-        `tranche immédiatement la palette mixte si ${defectBranch.candidateLotCode}`
+        `immediately settles mixed pallet if ${defectBranch.candidateLotCode}`
       );
     }
     if (maxUrgency === 'CRITICAL' || maxUrgency === 'HIGH') {
-      reasonParts.push(`urgence expédition ${maxUrgency}`);
+      reasonParts.push(`${maxUrgency} dispatch urgency`);
     }
 
     return {
@@ -228,7 +236,7 @@ export function rankMissingEvidence(
       nodeId: node.id,
       nodeCode: node.code,
       nodeLabel: node.label,
-      fieldKey: node.expectedFieldKey ?? 'Lot bouchons',
+      fieldKey: node.expectedFieldKey ?? 'Cap Lot',
       confluencePageId: runEval.record?.pageId ?? node.confluencePageId,
       confluencePageTitle: runEval.record?.pageTitle ?? node.confluencePageTitle,
       confluencePageUrl: runEval.record?.pageUrl ?? node.confluencePageUrl,
@@ -236,8 +244,8 @@ export function rankMissingEvidence(
       expectedResolvedBottles,
       maxResolvedBottles,
       expectedClearedBottles,
-      maxAvoidableRecallCostEur,
-      expectedAvoidableRecallCostEur,
+      maxAvoidableRecallCostUsd,
+      expectedAvoidableRecallCostUsd,
       voiScore,
       maxUrgency,
       affectedPalletCodes,
@@ -270,7 +278,7 @@ export function rankMissingEvidence(
 
 /**
  * Simulates resolving a specific missing evidence item to a hypothetical lot code
- * without writing to Confluence or Jira, and re-ranks remaining proofs dynamically.
+ * without writing to Confluence or Jira, and dynamically re-ranks remaining proofs.
  */
 export function simulateSingleResolution(
   topology: IncidentTopology,
@@ -291,7 +299,7 @@ export function simulateSingleResolution(
 
   if (!targetRun) {
     throw new Error(
-      `Preuve ou lot de production introuvable pour la simulation : "${evidenceOrNodeId}".`
+      `Missing proof or production run not found for simulation: "${evidenceOrNodeId}".`
     );
   }
 
@@ -299,7 +307,7 @@ export function simulateSingleResolution(
   const normalizedLot = normalizeLotCode(candidateLotCode);
   if (!normalizedLot) {
     throw new Error(
-      `Code de lot hypothétique invalide pour la simulation : "${candidateLotCode}".`
+      `Invalid hypothetical lot code for simulation: "${candidateLotCode}".`
     );
   }
 
@@ -312,7 +320,6 @@ export function simulateSingleResolution(
     1
   );
 
-  // Create a virtual record map reflecting the simulated resolution so remaining VOI updates dynamically
   const simulatedRecords: Record<string, ParsedConfluenceRecord> = {
     ...parsedRecordsByNodeId,
     [targetRun.node.id]: {
@@ -338,8 +345,8 @@ export function simulateSingleResolution(
     simulated.metrics.uncertainBottles - baseline.metrics.uncertainBottles;
   const deltaClearedBottles =
     simulated.metrics.clearedBottles - baseline.metrics.clearedBottles;
-  const avoidedRecallCostDeltaEur = roundCurrency(
-    deltaClearedBottles * topology.unitRecallCostEur
+  const avoidedRecallCostDeltaUsd = roundCurrency(
+    deltaClearedBottles * topology.unitRecallCostUsd
   );
 
   const transitionSummary =
@@ -347,15 +354,15 @@ export function simulateSingleResolution(
       ? branch.impactedPallets
           .map(
             (p) =>
-              `${p.code} (${p.quantity.toLocaleString('fr-FR')} btl : ${p.previousStatus} → ${p.newStatus})`
+              `${p.code} (${fmtNum(p.quantity)} btl: ${p.previousStatus} → ${p.newStatus})`
           )
           .join(', ')
-      : 'aucune palette ne change de statut.';
+      : 'no pallets change status.';
 
   const summaryText =
     branch.outcomeKind === 'CLEARED'
-      ? `Si ${targetRun.node.code} révèle le lot conforme ${normalizedLot} : ${deltaClearedBottles.toLocaleString('fr-FR')} btl sont écartées du rappel (${avoidedRecallCostDeltaEur.toLocaleString('fr-FR')} € sauvés). Transitions : ${transitionSummary}.`
-      : `Si ${targetRun.node.code} révèle le lot défectueux ${normalizedLot} : ${deltaConfirmedBottles.toLocaleString('fr-FR')} btl supplémentaires sont confirmées contaminées (incertitude réduite de ${Math.abs(deltaUncertainBottles).toLocaleString('fr-FR')} btl). Transitions : ${transitionSummary}.`;
+      ? `If ${targetRun.node.code} confirms clean lot ${normalizedLot}: ${fmtNum(deltaClearedBottles)} bottles are cleared from recall (${fmtUsd(avoidedRecallCostDeltaUsd)} saved). Transitions: ${transitionSummary}.`
+      : `If ${targetRun.node.code} confirms defective lot ${normalizedLot}: ${fmtNum(deltaConfirmedBottles)} additional bottles are confirmed contaminated (uncertainty reduced by ${fmtNum(Math.abs(deltaUncertainBottles))} bottles). Transitions: ${transitionSummary}.`;
 
   return {
     incidentIssueKey: topology.incidentIssueKey,
@@ -370,7 +377,7 @@ export function simulateSingleResolution(
     deltaUncertainBottles,
     deltaClearedBottles,
     resolvedBottles: branch.resolvedBottles,
-    avoidedRecallCostDeltaEur,
+    avoidedRecallCostDeltaUsd,
     palletTransitions: branch.impactedPallets,
     nextRankedEvidence,
     summaryText,

@@ -4,6 +4,7 @@ import {
   OwnerInfo,
   ParsedConfluenceRecord,
   RecordReadError,
+  TeamworkGraphContext,
 } from '../types/graph';
 import { propagateGraph } from './propagator';
 import { rankMissingEvidence } from './voiRanker';
@@ -12,20 +13,22 @@ export interface AnalyzeInvestigationInput {
   topology: IncidentTopology;
   parsedRecords: ParsedConfluenceRecord[];
   ownersByEvidenceId?: Record<string, OwnerInfo>;
+  teamworkGraphContext?: TeamworkGraphContext;
   recordReadErrors?: RecordReadError[];
   analyzedAt?: string;
 }
 
 /**
  * Pure investigation orchestrator:
- * Combines stored DAG topology + live parsed Confluence production logs + Teamwork Graph owners
- * into a deterministic InvestigationResult ready for Jira UI Kit and Rovo Agent actions.
+ * Combines stored DAG topology + live parsed Confluence production logs + Teamwork Graph context
+ * into a deterministic InvestigationResult ready for Jira UI Kit, Rovo Agent, and Atlassian MCP.
  */
 export function analyzeInvestigation(input: AnalyzeInvestigationInput): InvestigationResult {
   const {
     topology,
     parsedRecords,
     ownersByEvidenceId = {},
+    teamworkGraphContext,
     recordReadErrors = [],
     analyzedAt = new Date().toISOString(),
   } = input;
@@ -44,6 +47,9 @@ export function analyzeInvestigation(input: AnalyzeInvestigationInput): Investig
     verificationTask: topology.verificationTasks[item.evidenceId],
   }));
 
+  const rawLotEvaluations = propagation.evaluations.filter(
+    (ev) => ev.node.kind === 'RAW_LOT'
+  );
   const palletEvaluations = propagation.evaluations.filter(
     (ev) => ev.node.kind === 'FINISHED_PALLET'
   );
@@ -51,10 +57,15 @@ export function analyzeInvestigation(input: AnalyzeInvestigationInput): Investig
     (ev) => ev.node.kind === 'PRODUCTION_RUN'
   );
 
+  const m = propagation.metrics;
+  const fmt = (n: number) => n.toLocaleString('en-US');
+  const fmtUsd = (n: number) =>
+    `$${n.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
+
   const humanDecisionNote =
     rankedEvidence.length > 0
-      ? `Décision de rappel sous contrôle humain : ${rankedEvidence.length} preuve(s) manquante(s) à vérifier avant de statuer sur ${propagation.metrics.uncertainBottles.toLocaleString('fr-FR')} bouteilles incertaines (${propagation.metrics.avoidableRecallCostEur.toLocaleString('fr-FR')} € en jeu).`
-      : `Toutes les preuves de traçabilité sont complètes : ${propagation.metrics.confirmedBottles.toLocaleString('fr-FR')} bouteilles confirmées à isoler/rappeler, ${propagation.metrics.clearedBottles.toLocaleString('fr-FR')} bouteilles écartées (${propagation.metrics.alreadySavedCostEur.toLocaleString('fr-FR')} € de rappel évités). Décision finale réservée au Responsable Qualité.`;
+      ? `Human-in-the-loop control active: ${rankedEvidence.length} missing proof(s) should be verified before deciding on ${fmt(m.uncertainBottles)} uncertain bottles (${fmtUsd(m.avoidableRecallCostUsd)} avoidable exposure).`
+      : `Traceability complete: ${fmt(m.confirmedBottles)} bottles confirmed for targeted recall, ${fmt(m.clearedBottles)} bottles cleared (${fmtUsd(m.alreadySavedCostUsd)} saved vs. blanket recall). Ready for Quality Manager sign-off.`;
 
   return {
     incidentIssueKey: topology.incidentIssueKey,
@@ -64,16 +75,21 @@ export function analyzeInvestigation(input: AnalyzeInvestigationInput): Investig
     supplierName: topology.supplierName,
     defectiveLotCode: topology.defectiveLotCode,
     clearedLotCodes: topology.clearedLotCodes,
-    unitRecallCostEur: topology.unitRecallCostEur,
+    unitRecallCostUsd: topology.unitRecallCostUsd,
     currency: topology.currency,
     confluenceSpaceName: topology.confluenceSpaceName,
+    isCustom: topology.isCustom,
     analyzedAt,
-    metrics: propagation.metrics,
+    metrics: m,
+    edges: topology.edges,
     nodeEvaluations: propagation.evaluations,
+    rawLotEvaluations,
     palletEvaluations,
     runEvaluations,
     rankedEvidence,
     recordReadErrors,
+    teamworkGraphContext,
+    decisions: topology.decisions ?? [],
     humanDecisionNote,
   };
 }

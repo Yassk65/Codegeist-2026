@@ -1,7 +1,10 @@
 import api, { route } from '@forge/api';
 import {
+  InvestigationResult,
   JiraProjectOption,
   OwnerInfo,
+  QualityDecisionRecord,
+  QualityDecisionType,
   RankedMissingEvidence,
   VerificationTaskRef,
 } from '../types/graph';
@@ -96,6 +99,10 @@ interface JiraLinkTypeResponse {
   }>;
 }
 
+interface JiraCommentResponse {
+  id: string;
+}
+
 function extractOrigin(selfUrl?: string): string | undefined {
   if (!selfUrl) {
     return undefined;
@@ -114,6 +121,14 @@ function buildAdfParagraph(text: string): Record<string, unknown> {
   };
 }
 
+function buildAdfHeading(text: string, level = 3): Record<string, unknown> {
+  return {
+    type: 'heading',
+    attrs: { level },
+    content: [{ type: 'text', text }],
+  };
+}
+
 function buildAdfBulletList(items: string[]): Record<string, unknown> {
   return {
     type: 'bulletList',
@@ -128,7 +143,7 @@ function buildAdfLinkParagraph(label: string, url: string): Record<string, unkno
   return {
     type: 'paragraph',
     content: [
-      { type: 'text', text: `${label} : ` },
+      { type: 'text', text: `${label}: ` },
       {
         type: 'text',
         text: url,
@@ -136,6 +151,21 @@ function buildAdfLinkParagraph(label: string, url: string): Record<string, unkno
       },
     ],
   };
+}
+
+function fmtUsd(amount: number): string {
+  return `$${amount.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
+}
+
+export function getDecisionLabel(decision: QualityDecisionType): string {
+  switch (decision) {
+    case 'TARGETED_RECALL_APPROVED':
+      return 'Targeted Recall Approved (Release Cleared Pallets)';
+    case 'FULL_CONTAINMENT_HOLD':
+      return 'Full Containment Hold (Freeze Confirmed + Uncertain Scope)';
+    default:
+      return 'Hold for Verification (Await Missing Proofs)';
+  }
 }
 
 /**
@@ -148,7 +178,7 @@ export async function getCurrentJiraUser(): Promise<JiraUserSummary> {
 
   if (!response.ok) {
     const errText = await response.text();
-    throw new Error(`Impossible de lire l'utilisateur Jira courant (${response.status}): ${errText.slice(0, 200)}`);
+    throw new Error(`Unable to load current Jira user (${response.status}): ${errText.slice(0, 200)}`);
   }
 
   const data = (await response.json()) as JiraMyselfResponse;
@@ -187,7 +217,7 @@ export async function getJiraUserByAccountId(accountId: string): Promise<JiraUse
 }
 
 /**
- * Lists Jira projects accessible by the current user for the 1-Click Demo Seeder.
+ * Lists Jira projects accessible by the current user.
  */
 export async function listJiraProjects(): Promise<JiraProjectOption[]> {
   const response = await api
@@ -198,7 +228,7 @@ export async function listJiraProjects(): Promise<JiraProjectOption[]> {
 
   if (!response.ok) {
     const errText = await response.text();
-    throw new Error(`Impossible de lister les projets Jira (${response.status}): ${errText.slice(0, 200)}`);
+    throw new Error(`Unable to list Jira projects (${response.status}): ${errText.slice(0, 200)}`);
   }
 
   const data = (await response.json()) as JiraProjectSearchResponse;
@@ -210,7 +240,7 @@ export async function listJiraProjects(): Promise<JiraProjectOption[]> {
 }
 
 /**
- * Reads a Jira issue's key metadata (project, assignee, reporter, summary, status).
+ * Reads a Jira issue's key metadata (id, project, assignee, reporter, summary, status).
  */
 export async function getJiraIssue(issueKey: string): Promise<JiraIssueSummary> {
   const response = await api
@@ -224,7 +254,7 @@ export async function getJiraIssue(issueKey: string): Promise<JiraIssueSummary> 
 
   if (!response.ok) {
     const errText = await response.text();
-    throw new Error(`Impossible de lire le ticket Jira ${issueKey} (${response.status}): ${errText.slice(0, 200)}`);
+    throw new Error(`Unable to load Jira issue ${issueKey} (${response.status}): ${errText.slice(0, 200)}`);
   }
 
   const data = (await response.json()) as JiraIssueResponse;
@@ -243,7 +273,7 @@ export async function getJiraIssue(issueKey: string): Promise<JiraIssueSummary> 
 
 /**
  * Dynamically inspects a Jira project's available issue types so creation works
- * seamlessly across Jira Software, JWM, and Jira Service Management sites in any language.
+ * seamlessly across Jira Software, Jira Work Management, and Jira Service Management.
  */
 async function resolveProjectIssueTypes(projectKey: string): Promise<{
   standardType?: JiraIssueTypeItem;
@@ -258,7 +288,10 @@ async function resolveProjectIssueTypes(projectKey: string): Promise<{
     });
 
   if (metaResp.ok) {
-    const metaJson = (await metaResp.json()) as { issueTypes?: JiraIssueTypeItem[]; values?: JiraIssueTypeItem[] };
+    const metaJson = (await metaResp.json()) as {
+      issueTypes?: JiraIssueTypeItem[];
+      values?: JiraIssueTypeItem[];
+    };
     issueTypes = metaJson.issueTypes ?? metaJson.values ?? [];
   }
 
@@ -277,7 +310,7 @@ async function resolveProjectIssueTypes(projectKey: string): Promise<{
     (t) => t.subtask !== true && t.hierarchyLevel !== -1 && t.hierarchyLevel !== 1
   );
 
-  const preferredOrder = ['task', 'tâche', 'tache', 'incident', 'service request', 'story', 'bug'];
+  const preferredOrder = ['task', 'incident', 'service request', 'story', 'bug'];
   let standardType: JiraIssueTypeItem | undefined;
   for (const preferred of preferredOrder) {
     standardType = nonSubtasks.find((t) => t.name.toLowerCase().includes(preferred));
@@ -291,7 +324,7 @@ async function resolveProjectIssueTypes(projectKey: string): Promise<{
 }
 
 /**
- * Creates the parent Quality Incident ticket in Jira during the 1-Click Demo Seeder.
+ * Creates the parent Quality Incident ticket in Jira.
  */
 export async function createDemoIncidentIssue(params: {
   projectKey: string;
@@ -305,7 +338,7 @@ export async function createDemoIncidentIssue(params: {
   const { standardType } = await resolveProjectIssueTypes(params.projectKey);
   if (!standardType) {
     throw new Error(
-      `Aucun type de ticket standard disponible dans le projet Jira "${params.projectKey}".`
+      `No standard issue type available in Jira project "${params.projectKey}".`
     );
   }
 
@@ -314,13 +347,12 @@ export async function createDemoIncidentIssue(params: {
     type: 'doc',
     content: [
       buildAdfParagraph(
-        `Alerte qualité fournisseur (${params.supplierName}) : défaut d'étanchéité confirmé sur le lot de bouchons ${params.defectiveLotCode}.`
+        `Supplier quality alert (${params.supplierName}): confirmed defect reported on incoming lot ${params.defectiveLotCode}.`
       ),
       buildAdfBulletList([
-        `Usine : ${params.factoryName}`,
-        `Produit : ${params.productName}`,
-        `Volume total de production du jour : 12 000 bouteilles (5 palettes dont 1 palette mixte PAL-05)`,
-        `Action recommandée : ouvrir le panneau LotLens ci-dessous pour identifier la preuve manquante prioritaire avant toute décision de rappel.`,
+        `Facility: ${params.factoryName}`,
+        `Product: ${params.productName}`,
+        `Next step: open the LotLens panel below to rank the highest-VOI missing proof before making any recall decision.`,
       ]),
     ],
   };
@@ -345,7 +377,7 @@ export async function createDemoIncidentIssue(params: {
   if (!response.ok) {
     const errText = await response.text();
     throw new Error(
-      `Échec création du ticket d'incident Jira dans ${params.projectKey} (${response.status}): ${errText.slice(0, 260)}`
+      `Failed to create Jira incident in ${params.projectKey} (${response.status}): ${errText.slice(0, 260)}`
     );
   }
 
@@ -370,8 +402,7 @@ async function linkVerificationIssue(parentIssueKey: string, verificationIssueKe
   if (typesResp.ok) {
     const typesData = (await typesResp.json()) as JiraLinkTypeResponse;
     const types = typesData.issueLinkTypes ?? [];
-    const preferred =
-      types.find((t) => /relat|li[ée]|block/i.test(t.name)) ?? types[0];
+    const preferred = types.find((t) => /relat|block/i.test(t.name)) ?? types[0];
     if (preferred) {
       linkTypeName = preferred.name;
     }
@@ -392,15 +423,15 @@ async function linkVerificationIssue(parentIssueKey: string, verificationIssueKe
 
   if (!linkResp.ok) {
     console.warn(
-      `[LotLens] Impossible de lier ${verificationIssueKey} à ${parentIssueKey} (HTTP ${linkResp.status})`
+      `[LotLens] Could not link ${verificationIssueKey} to ${parentIssueKey} (HTTP ${linkResp.status})`
     );
   }
 }
 
 /**
- * Creates a real Jira verification ticket (sub-task when supported by the project,
- * otherwise standard task automatically linked via Jira Issue Link) assigned to the
- * Teamwork Graph owner, with a direct link to the incomplete Confluence log page.
+ * Creates a real Jira verification ticket (sub-task when supported by project configuration,
+ * otherwise standard task linked via Jira Issue Link) assigned to the discovered proof owner
+ * with a direct link to the incomplete Confluence production log.
  */
 export async function createVerificationTaskIssue(params: {
   parentIssueKey: string;
@@ -413,26 +444,26 @@ export async function createVerificationTaskIssue(params: {
   const { standardType, subtaskType } = await resolveProjectIssueTypes(parentIssue.projectKey);
 
   const assigneeAccountId = params.overrideAssigneeAccountId ?? params.owner.accountId;
-  const summary = `[LotLens] Vérifier preuve #${params.evidence.rank} (${params.evidence.nodeCode}) — ${params.evidence.fieldKey}`;
+  const summary = `[LotLens] Verify Priority #${params.evidence.rank} Proof (${params.evidence.nodeCode}) — ${params.evidence.fieldKey}`;
 
   const contentBlocks: Array<Record<string, unknown>> = [
     buildAdfParagraph(
-      `Demande de vérification générée par LotLens pour l'incident ${params.parentIssueKey}. ` +
-        `Cette preuve manquante est classée #${params.evidence.rank} par Valeur de l'Information (VOI = ${params.evidence.voiScore}).`
+      `Automated proof verification request created by LotLens for incident ${params.parentIssueKey}. ` +
+        `This missing log is ranked #${params.evidence.rank} by Urgency-Weighted Value of Information (VOI = ${params.evidence.voiScore.toLocaleString('en-US')}).`
     ),
     buildAdfBulletList([
-      `Lot de production concerné : ${params.evidence.nodeCode} (${params.evidence.nodeLabel})`,
-      `Champ manquant à renseigner : ${params.evidence.fieldKey} (remplacer [MANQUANT] par le numéro de lot réel, ex. B16 ou B17)`,
-      `Impact attendu : résout en moyenne ${params.evidence.expectedResolvedBottles.toLocaleString('fr-FR')} bouteilles (max ${params.evidence.maxResolvedBottles.toLocaleString('fr-FR')} btl), jusqu'à ${params.evidence.maxAvoidableRecallCostEur.toLocaleString('fr-FR')} € de rappel évitables`,
-      `Palettes dépendantes : ${params.evidence.affectedPalletCodes.join(', ') || 'Aucune'} (urgence max : ${params.evidence.maxUrgency})`,
-      `Détenteur identifié (${params.owner.source}) : ${params.owner.displayName} — ${params.owner.rationale}`,
+      `Production Run: ${params.evidence.nodeCode} (${params.evidence.nodeLabel})`,
+      `Missing Field to Verify: ${params.evidence.fieldKey} (replace [MISSING] with the verified plant lot code)`,
+      `Expected Uncertainty Reduction: ${params.evidence.expectedResolvedBottles.toLocaleString('en-US')} expected bottles (up to ${params.evidence.maxResolvedBottles.toLocaleString('en-US')} btl) · Up to ${fmtUsd(params.evidence.maxAvoidableRecallCostUsd)} avoidable recall exposure`,
+      `Dependent Pallets: ${params.evidence.affectedPalletCodes.join(', ') || 'None'} (max urgency: ${params.evidence.maxUrgency})`,
+      `Identified Owner (${params.owner.source}): ${params.owner.displayName} — ${params.owner.rationale}`,
     ]),
   ];
 
   if (params.evidence.confluencePageUrl) {
     contentBlocks.push(
       buildAdfLinkParagraph(
-        'Page Confluence du registre à compléter',
+        'Confluence Production Log to Update',
         params.evidence.confluencePageUrl
       )
     );
@@ -440,7 +471,7 @@ export async function createVerificationTaskIssue(params: {
 
   contentBlocks.push(
     buildAdfParagraph(
-      'Une fois la page Confluence mise à jour et publiée, retournez sur le ticket parent et cliquez sur « Réanalyser » dans LotLens pour recalculer instantanément le périmètre de rappel.'
+      'After updating and publishing the Confluence page, return to the parent incident and click "Re-analyze" in LotLens to immediately recalculate the recall scope.'
     )
   );
 
@@ -482,7 +513,7 @@ export async function createVerificationTaskIssue(params: {
     });
     if (!resp.ok) {
       const txt = await resp.text();
-      console.warn(`[LotLens] Tentative création ticket Jira refusée (${resp.status}): ${txt.slice(0, 220)}`);
+      console.warn(`[LotLens] Jira issue creation attempt returned ${resp.status}: ${txt.slice(0, 220)}`);
       return null;
     }
     return (await resp.json()) as JiraCreateIssueResponse;
@@ -491,11 +522,9 @@ export async function createVerificationTaskIssue(params: {
   let created: JiraCreateIssueResponse | null = null;
   let createdAsSubtask = false;
 
-  // Attempt 1: Sub-task under the incident when supported by project configuration
   if (subtaskType) {
     created = await postIssue(buildPayload(subtaskType.id, true, true));
     if (!created && assigneeAccountId) {
-      // Retry sub-task without assignee if project restricts assignable users
       created = await postIssue(buildPayload(subtaskType.id, true, false));
     }
     if (created) {
@@ -503,7 +532,6 @@ export async function createVerificationTaskIssue(params: {
     }
   }
 
-  // Attempt 2: Standard Task + explicit Jira Issue Link (universal across Jira Software / JSM / JWM)
   if (!created && standardType) {
     created = await postIssue(buildPayload(standardType.id, false, true));
     if (!created && assigneeAccountId) {
@@ -513,7 +541,7 @@ export async function createVerificationTaskIssue(params: {
 
   if (!created) {
     throw new Error(
-      `Impossible de créer le ticket de vérification dans le projet Jira ${parentIssue.projectKey}. Vérifiez vos permissions de création de ticket.`
+      `Unable to create verification ticket in Jira project ${parentIssue.projectKey}. Verify issue creation permissions.`
     );
   }
 
@@ -535,4 +563,65 @@ export async function createVerificationTaskIssue(params: {
     createdAt: new Date().toISOString(),
     status: 'To Do',
   };
+}
+
+/**
+ * Posts a structured human-in-the-loop Quality Decision Audit Report directly as a Jira comment
+ * on the parent incident ticket so compliance teams retain a permanent auditable trail.
+ */
+export async function postQualityDecisionAuditComment(params: {
+  issueKey: string;
+  investigation: InvestigationResult;
+  decisionRecord: QualityDecisionRecord;
+}): Promise<string | undefined> {
+  const { investigation, decisionRecord } = params;
+  const m = investigation.metrics;
+
+  const confirmedPallets = investigation.palletEvaluations
+    .filter((p) => p.status === 'CONFIRMED')
+    .map((p) => `${p.node.code} (${p.node.quantity.toLocaleString('en-US')} btl)`);
+  const uncertainPallets = investigation.palletEvaluations
+    .filter((p) => p.status === 'UNCERTAIN')
+    .map((p) => `${p.node.code} (${p.node.quantity.toLocaleString('en-US')} btl)`);
+  const clearedPallets = investigation.palletEvaluations
+    .filter((p) => p.status === 'CLEARED')
+    .map((p) => `${p.node.code} (${p.node.quantity.toLocaleString('en-US')} btl)`);
+
+  const bodyAdf = {
+    version: 1,
+    type: 'doc',
+    content: [
+      buildAdfHeading(`LotLens Quality Decision Sign-Off — ${decisionRecord.label}`, 3),
+      buildAdfParagraph(
+        `Signed off by ${decisionRecord.decidedByName} at ${decisionRecord.decidedAt} for ${investigation.factoryName} (${investigation.productName}, defective lot ${investigation.defectiveLotCode}).`
+      ),
+      buildAdfBulletList([
+        `Decision: ${decisionRecord.label}`,
+        `Quality Manager Rationale: ${decisionRecord.rationale || 'Verified against live Confluence traceability logs.'}`,
+        `Confirmed Recall Scope: ${m.confirmedBottles.toLocaleString('en-US')} bottles (${fmtUsd(m.confirmedRecallCostUsd)}) — Pallets: ${confirmedPallets.join(', ') || 'None'}`,
+        `Uncertain / Pending Scope: ${m.uncertainBottles.toLocaleString('en-US')} bottles (${fmtUsd(m.avoidableRecallCostUsd)} avoidable exposure) — Pallets: ${uncertainPallets.join(', ') || 'None'}`,
+        `Cleared / Safe to Ship: ${m.clearedBottles.toLocaleString('en-US')} bottles (${fmtUsd(m.alreadySavedCostUsd)} saved vs. ${fmtUsd(m.blanketRecallCostUsd)} blanket recall) — Pallets: ${clearedPallets.join(', ') || 'None'}`,
+        `Confluence Log Completeness: ${m.completeRecordsCount}/${m.totalRecordsCount} production logs verified`,
+      ]),
+    ],
+  };
+
+  const resp = await api
+    .asUser()
+    .requestJira(route`/rest/api/3/issue/${params.issueKey}/comment`, {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ body: bodyAdf }),
+    });
+
+  if (!resp.ok) {
+    console.warn(`[LotLens] Failed to post audit comment on ${params.issueKey} (HTTP ${resp.status})`);
+    return undefined;
+  }
+
+  const data = (await resp.json()) as JiraCommentResponse;
+  return data.id;
 }

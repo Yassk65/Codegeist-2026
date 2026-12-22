@@ -100,6 +100,30 @@ export interface OwnerInfo {
   twgFallbackReason?: string;
 }
 
+export interface TeamworkGraphTeamInfo {
+  id: string;
+  displayName: string;
+  memberCount: number;
+  members: Array<{ displayName: string; email?: string }>;
+}
+
+export interface TeamworkGraphLinkedIssue {
+  key: string;
+  summary: string;
+  status?: string;
+  issueType?: string;
+  relationship: string;
+}
+
+export interface TeamworkGraphContext {
+  queriesExecuted: string[];
+  connectedTeam?: TeamworkGraphTeamInfo;
+  linkedJiraWorkItems: TeamworkGraphLinkedIssue[];
+  liveGraphMatches: number;
+  fallbackCount: number;
+  diagnostics: string[];
+}
+
 export interface VerificationTaskRef {
   evidenceId: string;
   nodeId: string;
@@ -112,6 +136,29 @@ export interface VerificationTaskRef {
   status?: string;
 }
 
+export type QualityDecisionType =
+  | 'HOLD_FOR_VERIFICATION'
+  | 'TARGETED_RECALL_APPROVED'
+  | 'FULL_CONTAINMENT_HOLD';
+
+export interface QualityDecisionRecord {
+  id: string;
+  decision: QualityDecisionType;
+  label: string;
+  rationale: string;
+  decidedByName: string;
+  decidedByAccountId?: string;
+  decidedAt: string;
+  jiraCommentId?: string;
+  metricsSnapshot: {
+    confirmedBottles: number;
+    uncertainBottles: number;
+    clearedBottles: number;
+    confirmedRecallCostUsd: number;
+    alreadySavedCostUsd: number;
+  };
+}
+
 export interface IncidentTopology {
   schemaVersion: number;
   incidentIssueKey: string;
@@ -122,16 +169,18 @@ export interface IncidentTopology {
   supplierName: string;
   defectiveLotCode: string;
   clearedLotCodes: string[];
-  unitRecallCostEur: number;
+  unitRecallCostUsd: number;
   currency: string;
   confluenceSpaceId: string;
   confluenceSpaceKey?: string;
   confluenceSpaceName?: string;
+  isCustom?: boolean;
   nodes: GraphNode[];
   edges: GraphEdge[];
   createdAt: string;
   updatedAt: string;
   verificationTasks: Record<string, VerificationTaskRef>;
+  decisions?: QualityDecisionRecord[];
 }
 
 export interface NodeEvaluation {
@@ -165,7 +214,7 @@ export interface CounterfactualBranch {
   resolvedBottles: number;
   newlyConfirmedBottles: number;
   newlyClearedBottles: number;
-  avoidedRecallCostEur: number;
+  avoidedRecallCostUsd: number;
   remainingUncertainBottles: number;
   urgencyWeightedReduction: number;
   impactedPallets: CounterfactualPalletImpact[];
@@ -185,8 +234,8 @@ export interface RankedMissingEvidence {
   expectedResolvedBottles: number;
   maxResolvedBottles: number;
   expectedClearedBottles: number;
-  maxAvoidableRecallCostEur: number;
-  expectedAvoidableRecallCostEur: number;
+  maxAvoidableRecallCostUsd: number;
+  expectedAvoidableRecallCostUsd: number;
   voiScore: number;
   maxUrgency: UrgencyLevel;
   affectedPalletCodes: string[];
@@ -207,11 +256,11 @@ export interface ScopeMetrics {
   uncertainPallets: number;
   clearedPallets: number;
   uncertaintyRatioPct: number;
-  confirmedRecallCostEur: number;
-  uncertainExposureCostEur: number;
-  avoidableRecallCostEur: number;
-  alreadySavedCostEur: number;
-  blanketRecallCostEur: number;
+  confirmedRecallCostUsd: number;
+  uncertainExposureCostUsd: number;
+  avoidableRecallCostUsd: number;
+  alreadySavedCostUsd: number;
+  blanketRecallCostUsd: number;
   missingEvidenceCount: number;
   completeRecordsCount: number;
   totalRecordsCount: number;
@@ -231,16 +280,21 @@ export interface InvestigationResult {
   supplierName: string;
   defectiveLotCode: string;
   clearedLotCodes: string[];
-  unitRecallCostEur: number;
+  unitRecallCostUsd: number;
   currency: string;
   confluenceSpaceName?: string;
+  isCustom?: boolean;
   analyzedAt: string;
   metrics: ScopeMetrics;
+  edges: GraphEdge[];
   nodeEvaluations: NodeEvaluation[];
+  rawLotEvaluations: NodeEvaluation[];
   palletEvaluations: NodeEvaluation[];
   runEvaluations: NodeEvaluation[];
   rankedEvidence: RankedMissingEvidence[];
   recordReadErrors: RecordReadError[];
+  teamworkGraphContext?: TeamworkGraphContext;
+  decisions: QualityDecisionRecord[];
   humanDecisionNote: string;
 }
 
@@ -257,7 +311,7 @@ export interface SimulationResult {
   deltaUncertainBottles: number;
   deltaClearedBottles: number;
   resolvedBottles: number;
-  avoidedRecallCostDeltaEur: number;
+  avoidedRecallCostDeltaUsd: number;
   palletTransitions: CounterfactualPalletImpact[];
   nextRankedEvidence: RankedMissingEvidence[];
   summaryText: string;
@@ -270,6 +324,7 @@ export interface IncidentSummaryItem {
   productName: string;
   defectiveLotCode: string;
   confluenceSpaceName?: string;
+  isCustom?: boolean;
   createdAt: string;
   updatedAt: string;
   totalBottles: number;
@@ -277,6 +332,7 @@ export interface IncidentSummaryItem {
   uncertainBottles?: number;
   confirmedBottles?: number;
   clearedBottles?: number;
+  latestDecisionLabel?: string;
 }
 
 export interface JiraProjectOption {
@@ -291,10 +347,32 @@ export interface ConfluenceSpaceOption {
   name: string;
 }
 
+export interface ConfluencePageOption {
+  id: string;
+  title: string;
+  url: string;
+  versionNumber: number;
+}
+
 export interface SeedDemoInput {
   projectKey?: string;
   spaceId?: string;
   existingIssueKey?: string;
+}
+
+export interface CustomInvestigationInput {
+  projectKey?: string;
+  existingIssueKey?: string;
+  spaceId: string;
+  factoryName: string;
+  productName: string;
+  supplierName: string;
+  defectiveLotCode: string;
+  cleanLotCode: string;
+  fieldKey: string;
+  unitRecallCostUsd: number;
+  mode: 'GENERATE_LOGS' | 'LINK_EXISTING_PAGES';
+  existingPageIds?: string[];
 }
 
 export interface SeedDemoResult {

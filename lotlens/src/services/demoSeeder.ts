@@ -1,11 +1,16 @@
 import {
+  CustomInvestigationInput,
   GraphEdge,
   GraphNode,
   IncidentTopology,
   SeedDemoInput,
   SeedDemoResult,
 } from '../types/graph';
-import { createConfluencePage, listConfluenceSpaces } from './confluenceService';
+import {
+  createConfluencePage,
+  listConfluencePagesInSpace,
+  listConfluenceSpaces,
+} from './confluenceService';
 import {
   createDemoIncidentIssue,
   getCurrentJiraUser,
@@ -29,63 +34,63 @@ export interface DemoProductionLogBlueprint {
   priorDefectProbability: number;
 }
 
-export const FASOMANGUE_RUN_BLUEPRINTS: DemoProductionLogBlueprint[] = [
+export const SUNPEAK_RUN_BLUEPRINTS: DemoProductionLogBlueprint[] = [
   {
     nodeId: 'RUN-L1-AM',
     code: 'RUN-L1-AM',
-    titleSuffix: 'Registre Embouteillage — RUN-L1-AM (Ligne 1 Matin)',
-    line: 'Ligne 1 (Embouteilleuse A)',
-    shift: 'Matin (06h00 - 10h00)',
+    titleSuffix: 'Bottling Log — RUN-L1-AM (Line 1 Morning Shift)',
+    line: 'Line 1 (High-Speed Bottler A)',
+    shift: 'Morning Shift (06:00 - 10:00)',
     quantity: 3000,
     capLotValue: 'B17',
     isComplete: true,
-    operatorName: 'Adama Sanou',
-    operatorRole: 'Chef d’équipe Ligne 1 Matin',
-    notes: 'Trémie alimentée avec carton FasoPack B17 à 06h10. Contrôle couple de vissage conforme.',
+    operatorName: 'Marcus Vance',
+    operatorRole: 'Line 1 Morning Shift Lead',
+    notes: 'Hopper loaded with ApexCap carton B17 at 06:10. Torque seal checks passed nominal spec.',
     priorDefectProbability: 1.0,
   },
   {
     nodeId: 'RUN-L1-PM',
     code: 'RUN-L1-PM',
-    titleSuffix: 'Registre Embouteillage — RUN-L1-PM (Ligne 1 Après-midi)',
-    line: 'Ligne 1 (Embouteilleuse A)',
-    shift: 'Après-midi (10h00 - 14h00)',
+    titleSuffix: 'Bottling Log — RUN-L1-PM (Line 1 Afternoon Shift)',
+    line: 'Line 1 (High-Speed Bottler A)',
+    shift: 'Afternoon Shift (10:00 - 14:00)',
     quantity: 3000,
-    capLotValue: '[MANQUANT]',
+    capLotValue: '[MISSING]',
     isComplete: false,
-    operatorName: 'Moussa Traoré',
-    operatorRole: 'Chef d’équipe Ligne 1 Après-midi',
+    operatorName: 'Elena Rostova',
+    operatorRole: 'Line 1 Afternoon Shift Lead',
     notes:
-      'Changement de trémie bouchons effectué à 11h40 entre B17 et B16 mais étiquette carton non recopiée dans le registre numérique. Vérifier le cahier papier Ligne 1 (possibles : B16 ou B17).',
+      'Cap hopper refilled at 11:40 during changeover between B17 and B16, but carton barcode was not transcribed into Confluence. Verify Line 1 clipboard log (candidates: B16 or B17).',
     priorDefectProbability: 0.5,
   },
   {
     nodeId: 'RUN-L2-AM',
     code: 'RUN-L2-AM',
-    titleSuffix: 'Registre Embouteillage — RUN-L2-AM (Ligne 2 Matin)',
-    line: 'Ligne 2 (Embouteilleuse B)',
-    shift: 'Matin (06h00 - 10h00)',
+    titleSuffix: 'Bottling Log — RUN-L2-AM (Line 2 Morning Shift)',
+    line: 'Line 2 (High-Speed Bottler B)',
+    shift: 'Morning Shift (06:00 - 10:00)',
     quantity: 3000,
     capLotValue: 'B16',
     isComplete: true,
-    operatorName: 'Fatoumata Ouédraogo',
-    operatorRole: 'Chef d’équipe Ligne 2 Matin',
-    notes: 'Utilisation exclusive du lot de bouchons certifié B16 sur tout le quart matin.',
+    operatorName: 'David Chen',
+    operatorRole: 'Line 2 Morning Shift Lead',
+    notes: 'Exclusive use of certified clean bottle cap lot B16 throughout the morning run.',
     priorDefectProbability: 0.0,
   },
   {
     nodeId: 'RUN-L2-PM',
     code: 'RUN-L2-PM',
-    titleSuffix: 'Registre Embouteillage — RUN-L2-PM (Ligne 2 Après-midi)',
-    line: 'Ligne 2 (Embouteilleuse B)',
-    shift: 'Après-midi (10h00 - 14h00)',
+    titleSuffix: 'Bottling Log — RUN-L2-PM (Line 2 Afternoon Shift)',
+    line: 'Line 2 (High-Speed Bottler B)',
+    shift: 'Afternoon Shift (10:00 - 14:00)',
     quantity: 3000,
-    capLotValue: '[MANQUANT]',
+    capLotValue: '[MISSING]',
     isComplete: false,
-    operatorName: 'Idrissa Kaboré',
-    operatorRole: 'Opérateur Qualité Ligne 2 Après-midi',
+    operatorName: 'Priya Patel',
+    operatorRole: 'Line 2 QA Packaging Technician',
     notes:
-      'Fiche de contrôle fin de quart restée au poste d’emballage. Réapprovisionnement trémie non consigné (candidats possibles : B16 ou B17).',
+      'End-of-shift verification sheet left at packaging station. Cap lot replenishment unrecorded (candidates: B16 or B17).',
     priorDefectProbability: 0.5,
   },
 ];
@@ -99,44 +104,65 @@ function escapeXml(value: string): string {
 }
 
 /**
- * Generates clean, human-editable Confluence Storage Format XHTML for each production log.
- * Users can directly edit "[MANQUANT]" -> "B16" or "B17" in Confluence and click "Réanalyser".
+ * Generates clean, human-editable Confluence Storage Format XHTML for a production log.
+ * Users can replace "[MISSING]" with "B16" or "B17" directly in Confluence and click "Re-analyze".
  */
 export function buildProductionLogStorageHtml(
   blueprint: DemoProductionLogBlueprint,
-  incidentIssueKey: string
+  incidentIssueKey: string,
+  options?: {
+    factoryName?: string;
+    productName?: string;
+    fieldKey?: string;
+    cleanLotCode?: string;
+    defectiveLotCode?: string;
+  }
 ): string {
+  const factoryName = options?.factoryName ?? 'SunPeak Beverages — Plant #04 (Austin, TX)';
+  const productName = options?.productName ?? 'Organic Mango & Citrus Juice 1L';
+  const fieldKey = options?.fieldKey ?? 'Cap Lot';
+  const cleanCode = options?.cleanLotCode ?? 'B16';
+  const defectCode = options?.defectiveLotCode ?? 'B17';
+
   const statusBanner = blueprint.isComplete
-    ? `<ac:structured-macro ac:name="info"><ac:rich-text-body><p><strong>Registre complet</strong> — Suivi qualité actif pour l'incident Jira <code>${escapeXml(incidentIssueKey)}</code>.</p></ac:rich-text-body></ac:structured-macro>`
-    : `<ac:structured-macro ac:name="warning"><ac:rich-text-body><p><strong>Preuve manquante détectée par LotLens</strong> — Remplacez <code>[MANQUANT]</code> dans le champ <strong>Lot bouchons</strong> ci-dessous par le code réel vérifié en atelier (ex. <code>B16</code> ou <code>B17</code>), publiez la page, puis cliquez sur <strong>Réanalyser</strong> dans LotLens.</p></ac:rich-text-body></ac:structured-macro>`;
+    ? `<ac:structured-macro ac:name="info"><ac:rich-text-body><p><strong>Complete Production Log</strong> — Tracked by LotLens for Jira incident <code>${escapeXml(incidentIssueKey)}</code>.</p></ac:rich-text-body></ac:structured-macro>`
+    : `<ac:structured-macro ac:name="warning"><ac:rich-text-body><p><strong>Missing Proof Flagged by LotLens</strong> — Replace <code>[MISSING]</code> in the <strong>${escapeXml(fieldKey)}</strong> row below with the verified plant lot code (e.g., <code>${escapeXml(cleanCode)}</code> or <code>${escapeXml(defectCode)}</code>), publish this page, then click <strong>Re-analyze</strong> in LotLens.</p></ac:rich-text-body></ac:structured-macro>`;
 
   return [
     statusBanner,
-    `<h2>Registre de production — Usine FasoMangue (Bobo-Dioulasso)</h2>`,
-    `<p><strong>Incident Qualité lié :</strong> ${escapeXml(incidentIssueKey)} | <strong>Produit :</strong> Jus de Mangue Pur Jus 1L (Variété Brooks)</p>`,
+    `<h2>Production Shift Log — ${escapeXml(factoryName)}</h2>`,
+    `<p><strong>Linked Quality Incident:</strong> ${escapeXml(incidentIssueKey)} | <strong>Product:</strong> ${escapeXml(productName)}</p>`,
     `<table><tbody>`,
-    `<tr><th>Champ</th><th>Valeur</th></tr>`,
-    `<tr><td>Code lot production</td><td><code>${escapeXml(blueprint.code)}</code></td></tr>`,
-    `<tr><td>Ligne</td><td>${escapeXml(blueprint.line)}</td></tr>`,
-    `<tr><td>Équipe / Quart</td><td>${escapeXml(blueprint.shift)}</td></tr>`,
-    `<tr><td>Volume embouteillé</td><td>${blueprint.quantity} bouteilles</td></tr>`,
-    `<tr><td>Lot purée mangue</td><td><code>M09</code></td></tr>`,
-    `<tr><td><strong>Lot bouchons</strong></td><td><code>${escapeXml(blueprint.capLotValue)}</code></td></tr>`,
-    `<tr><td>Opérateur / Responsable</td><td>${escapeXml(blueprint.operatorName)} — ${escapeXml(blueprint.operatorRole)}</td></tr>`,
-    `<tr><td>Observations atelier</td><td>${escapeXml(blueprint.notes)}</td></tr>`,
+    `<tr><th>Field</th><th>Value</th></tr>`,
+    `<tr><td>Production Run Code</td><td><code>${escapeXml(blueprint.code)}</code></td></tr>`,
+    `<tr><td>Production Line</td><td>${escapeXml(blueprint.line)}</td></tr>`,
+    `<tr><td>Shift</td><td>${escapeXml(blueprint.shift)}</td></tr>`,
+    `<tr><td>Bottled Volume</td><td>${blueprint.quantity} bottles</td></tr>`,
+    `<tr><td>Base Ingredient Lot</td><td><code>M09</code></td></tr>`,
+    `<tr><td><strong>${escapeXml(fieldKey)}</strong></td><td><code>${escapeXml(blueprint.capLotValue)}</code></td></tr>`,
+    `<tr><td>Operator / Shift Lead</td><td>${escapeXml(blueprint.operatorName)} — ${escapeXml(blueprint.operatorRole)}</td></tr>`,
+    `<tr><td>Floor Notes</td><td>${escapeXml(blueprint.notes)}</td></tr>`,
     `</tbody></table>`,
   ].join('');
 }
 
 /**
- * Pure topology factory for the FasoMangue Bobo-Dioulasso scenario (12,000 bottles,
- * 4 production runs, 5 pallets including mixed pallet PAL-05).
- * Used by both the live Demo Seeder and unit tests.
+ * Pure topology factory for the flagship international scenario:
+ * SunPeak Beverages — Plant #04 (Austin, TX) (12,000 bottles, 4 bottling runs,
+ * 5 finished pallets including mixed pallet PAL-05).
  */
-export function buildFasoMangueTopology(params: {
+export function buildSunPeakTopology(params: {
   incidentIssueKey: string;
   incidentIssueId?: string;
   incidentTitle?: string;
+  factoryName?: string;
+  productName?: string;
+  supplierName?: string;
+  defectiveLotCode?: string;
+  cleanLotCode?: string;
+  fieldKey?: string;
+  unitRecallCostUsd?: number;
+  isCustom?: boolean;
   confluenceSpaceId: string;
   confluenceSpaceKey?: string;
   confluenceSpaceName?: string;
@@ -147,55 +173,62 @@ export function buildFasoMangueTopology(params: {
 }): IncidentTopology {
   const now = new Date().toISOString();
   const pages = params.pagesByNodeId ?? {};
+  const defectCode = (params.defectiveLotCode ?? 'B17').trim().toUpperCase();
+  const cleanCode = (params.cleanLotCode ?? 'B16').trim().toUpperCase();
+  const fieldKey = params.fieldKey?.trim() || 'Cap Lot';
+  const factoryName = params.factoryName?.trim() || 'SunPeak Beverages — Plant #04 (Austin, TX)';
+  const productName = params.productName?.trim() || 'Organic Mango & Citrus Juice 1L';
+  const supplierName = params.supplierName?.trim() || 'ApexCap Packaging Inc.';
+  const unitCost = params.unitRecallCostUsd ?? 1.25;
 
   const rawNodes: GraphNode[] = [
     {
-      id: 'CAP-B17',
-      code: 'B17',
-      label: 'Bouchons FasoPack — Lot B17 (Défaut étanchéité)',
+      id: `CAP-${defectCode}`,
+      code: defectCode,
+      label: `${supplierName} — Lot ${defectCode} (Seal Defect Reported)`,
       kind: 'RAW_LOT',
       quantity: 6000,
-      unit: 'bouchons',
+      unit: 'caps',
       isDefectSource: true,
     },
     {
-      id: 'CAP-B16',
-      code: 'B16',
-      label: 'Bouchons FasoPack — Lot B16 (Conforme certifié)',
+      id: `CAP-${cleanCode}`,
+      code: cleanCode,
+      label: `${supplierName} — Lot ${cleanCode} (Certified Clean)`,
       kind: 'RAW_LOT',
       quantity: 12000,
-      unit: 'bouchons',
+      unit: 'caps',
       isClearedSource: true,
     },
     {
-      id: 'MANGO-M09',
+      id: 'BASE-M09',
       code: 'M09',
-      label: 'Purée de Mangue Brooks — Lot M09 (Conforme)',
+      label: 'Organic Fruit Concentrate — Lot M09 (Certified Clean)',
       kind: 'RAW_LOT',
       quantity: 12000,
-      unit: 'litres',
+      unit: 'liters',
       isClearedSource: true,
     },
   ];
 
-  const runNodes: GraphNode[] = FASOMANGUE_RUN_BLUEPRINTS.map((bp) => ({
+  const runNodes: GraphNode[] = SUNPEAK_RUN_BLUEPRINTS.map((bp) => ({
     id: bp.nodeId,
     code: bp.code,
     label: `${bp.line} — ${bp.shift}`,
     kind: 'PRODUCTION_RUN',
     quantity: bp.quantity,
-    unit: 'bouteilles',
+    unit: 'bottles',
     line: bp.line,
     shift: bp.shift,
     confluencePageId: pages[bp.nodeId]?.pageId,
     confluencePageTitle: pages[bp.nodeId]?.title ?? bp.titleSuffix,
     confluencePageUrl: pages[bp.nodeId]?.url,
-    expectedFieldKey: 'Lot bouchons',
-    candidateInputLots: ['B17', 'B16'],
+    expectedFieldKey: fieldKey,
+    candidateInputLots: [defectCode, cleanCode],
     priorDefectProbability: bp.priorDefectProbability,
     ownerHint: {
       role: bp.operatorRole,
-      department: 'Production Bobo-Dioulasso',
+      department: 'Bottling Operations',
       fallbackName: bp.operatorName,
     },
   }));
@@ -204,11 +237,11 @@ export function buildFasoMangueTopology(params: {
     {
       id: 'PAL-01',
       code: 'PAL-01',
-      label: 'Palette PAL-01 — Export Dakar',
+      label: 'Pallet PAL-01 — Chicago Retail Hub',
       kind: 'FINISHED_PALLET',
       quantity: 3000,
-      unit: 'bouteilles',
-      destination: 'Export Dakar (Départ camion 36h)',
+      unit: 'bottles',
+      destination: 'Chicago Retail Hub (Freight departs in 36h)',
       urgency: 'HIGH',
       dispatchWindowHours: 36,
       isMixedPallet: false,
@@ -216,11 +249,11 @@ export function buildFasoMangueTopology(params: {
     {
       id: 'PAL-02',
       code: 'PAL-02',
-      label: 'Palette PAL-02 — Supermarchés Ouagadougou',
+      label: 'Pallet PAL-02 — Miami Grocery Express',
       kind: 'FINISHED_PALLET',
       quantity: 2500,
-      unit: 'bouteilles',
-      destination: 'Ouagadougou Supermarchés (Expédition imminente < 4h)',
+      unit: 'bottles',
+      destination: 'Miami Grocery Express (Imminent dispatch < 4h)',
       urgency: 'CRITICAL',
       dispatchWindowHours: 4,
       isMixedPallet: false,
@@ -228,11 +261,11 @@ export function buildFasoMangueTopology(params: {
     {
       id: 'PAL-03',
       code: 'PAL-03',
-      label: 'Palette PAL-03 — Entrepôt Bobo-Dioulasso',
+      label: 'Pallet PAL-03 — Dallas Regional Warehouse',
       kind: 'FINISHED_PALLET',
       quantity: 2500,
-      unit: 'bouteilles',
-      destination: 'Entrepôt Bobo-Dioulasso (Stock principal)',
+      unit: 'bottles',
+      destination: 'Dallas Regional Warehouse (Cold storage)',
       urgency: 'LOW',
       dispatchWindowHours: 96,
       isMixedPallet: false,
@@ -240,11 +273,11 @@ export function buildFasoMangueTopology(params: {
     {
       id: 'PAL-04',
       code: 'PAL-04',
-      label: 'Palette PAL-04 — Stock Tampon Bobo',
+      label: 'Pallet PAL-04 — Denver Buffer Stock',
       kind: 'FINISHED_PALLET',
       quantity: 2000,
-      unit: 'bouteilles',
-      destination: 'Entrepôt Bobo-Dioulasso (Stock tampon 72h)',
+      unit: 'bottles',
+      destination: 'Denver Cold Chain (Buffer hold 72h)',
       urgency: 'MEDIUM',
       dispatchWindowHours: 72,
       isMixedPallet: false,
@@ -252,26 +285,24 @@ export function buildFasoMangueTopology(params: {
     {
       id: 'PAL-05',
       code: 'PAL-05',
-      label: 'Palette Mixte PAL-05 — Export Abidjan',
+      label: 'Mixed Pallet PAL-05 — Atlanta Export Port',
       kind: 'FINISHED_PALLET',
       quantity: 2000,
-      unit: 'bouteilles',
-      destination: 'Export Abidjan — Chargement prévu dans 8h (Palette mixte 3 lots)',
+      unit: 'bottles',
+      destination: 'Atlanta Export Port — Container loading < 8h (Mixed 3-run pallet)',
       urgency: 'HIGH',
       dispatchWindowHours: 8,
       isMixedPallet: true,
     },
   ];
 
-  // Edges preserve exact bottle conservation (3000 + 3000 + 3000 + 3000 = 12,000 bottles)
+  // Exact bottle conservation across all 5 pallets: 3000 + 2500 + 2500 + 2000 + 2000 = 12,000 bottles
   const edges: GraphEdge[] = [
-    // Common mango puree input (conforme)
-    { id: 'E-M09-L1AM', from: 'MANGO-M09', to: 'RUN-L1-AM', quantity: 3000, relation: 'COMPONENT_INPUT', isTraceabilityCritical: false },
-    { id: 'E-M09-L1PM', from: 'MANGO-M09', to: 'RUN-L1-PM', quantity: 3000, relation: 'COMPONENT_INPUT', isTraceabilityCritical: false },
-    { id: 'E-M09-L2AM', from: 'MANGO-M09', to: 'RUN-L2-AM', quantity: 3000, relation: 'COMPONENT_INPUT', isTraceabilityCritical: false },
-    { id: 'E-M09-L2PM', from: 'MANGO-M09', to: 'RUN-L2-PM', quantity: 3000, relation: 'COMPONENT_INPUT', isTraceabilityCritical: false },
+    { id: 'E-M09-L1AM', from: 'BASE-M09', to: 'RUN-L1-AM', quantity: 3000, relation: 'COMPONENT_INPUT', isTraceabilityCritical: false },
+    { id: 'E-M09-L1PM', from: 'BASE-M09', to: 'RUN-L1-PM', quantity: 3000, relation: 'COMPONENT_INPUT', isTraceabilityCritical: false },
+    { id: 'E-M09-L2AM', from: 'BASE-M09', to: 'RUN-L2-AM', quantity: 3000, relation: 'COMPONENT_INPUT', isTraceabilityCritical: false },
+    { id: 'E-M09-L2PM', from: 'BASE-M09', to: 'RUN-L2-PM', quantity: 3000, relation: 'COMPONENT_INPUT', isTraceabilityCritical: false },
 
-    // Production Runs -> Finished Pallets
     { id: 'E-L1AM-PAL01', from: 'RUN-L1-AM', to: 'PAL-01', quantity: 3000, relation: 'PACKAGING_OUTPUT', isTraceabilityCritical: true },
 
     { id: 'E-L1PM-PAL02', from: 'RUN-L1-PM', to: 'PAL-02', quantity: 2500, relation: 'PACKAGING_OUTPUT', isTraceabilityCritical: true },
@@ -285,44 +316,200 @@ export function buildFasoMangueTopology(params: {
   ];
 
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     incidentIssueKey: params.incidentIssueKey,
     incidentIssueId: params.incidentIssueId,
     incidentTitle:
       params.incidentTitle ??
-      'Alerte fournisseur FasoPack — Défaut étanchéité Lot bouchons B17 (12 000 btl)',
-    factoryName: 'FasoMangue — Usine Bobo-Dioulasso',
-    productName: 'Jus de Mangue Brooks Pur Jus 1L',
-    supplierName: 'FasoPack SARL',
-    defectiveLotCode: 'B17',
-    clearedLotCodes: ['B16'],
-    unitRecallCostEur: 1.25,
-    currency: 'EUR',
+      `[${factoryName}] Supplier Defect Alert — ${fieldKey} ${defectCode} (12,000 bottles)`,
+    factoryName,
+    productName,
+    supplierName,
+    defectiveLotCode: defectCode,
+    clearedLotCodes: [cleanCode],
+    unitRecallCostUsd: unitCost,
+    currency: 'USD',
     confluenceSpaceId: params.confluenceSpaceId,
     confluenceSpaceKey: params.confluenceSpaceKey,
     confluenceSpaceName: params.confluenceSpaceName,
+    isCustom: params.isCustom,
     nodes: [...rawNodes, ...runNodes, ...palletNodes],
     edges,
     createdAt: now,
     updatedAt: now,
     verificationTasks: {},
+    decisions: [],
   };
 }
 
 /**
- * One-Click Demo Seeder:
- * 1. Resolves target Confluence space and Jira project (or reuses current Jira issue when called from Issue Panel).
- * 2. Creates the real parent Jira incident (unless attaching to an existing issue).
- * 3. Creates 4 real Confluence production log pages via Confluence REST API v2 (2 complete, 2 with [MANQUANT]).
- * 4. Persists the FasoMangue Bobo-Dioulasso DAG topology into Forge Storage (@forge/kvs).
+ * Pure topology builder for linking existing real Confluence pages chosen by the user.
+ * Automatically creates a realistic DAG with dedicated pallets plus a shared mixed pallet.
  */
-export async function seedFasoMangueDemo(input: SeedDemoInput = {}): Promise<SeedDemoResult> {
+export function buildLinkedPagesTopology(params: {
+  incidentIssueKey: string;
+  incidentIssueId?: string;
+  incidentTitle: string;
+  factoryName: string;
+  productName: string;
+  supplierName: string;
+  defectiveLotCode: string;
+  cleanLotCode: string;
+  fieldKey: string;
+  unitRecallCostUsd: number;
+  confluenceSpaceId: string;
+  confluenceSpaceKey?: string;
+  confluenceSpaceName?: string;
+  linkedPages: Array<{ id: string; title: string; url: string }>;
+}): IncidentTopology {
+  const now = new Date().toISOString();
+  const defectCode = params.defectiveLotCode.trim().toUpperCase();
+  const cleanCode = params.cleanLotCode.trim().toUpperCase();
+  const fieldKey = params.fieldKey.trim() || 'Cap Lot';
+
+  const rawNodes: GraphNode[] = [
+    {
+      id: `RAW-${defectCode}`,
+      code: defectCode,
+      label: `${params.supplierName} — Lot ${defectCode} (Flagged Defective)`,
+      kind: 'RAW_LOT',
+      quantity: params.linkedPages.length * 1500,
+      unit: 'units',
+      isDefectSource: true,
+    },
+    {
+      id: `RAW-${cleanCode}`,
+      code: cleanCode,
+      label: `${params.supplierName} — Lot ${cleanCode} (Certified Clean)`,
+      kind: 'RAW_LOT',
+      quantity: params.linkedPages.length * 3000,
+      unit: 'units',
+      isClearedSource: true,
+    },
+  ];
+
+  const runNodes: GraphNode[] = params.linkedPages.map((page, index) => ({
+    id: `RUN-0${index + 1}`,
+    code: `RUN-0${index + 1}`,
+    label: page.title,
+    kind: 'PRODUCTION_RUN',
+    quantity: 3000,
+    unit: 'bottles',
+    line: `Line ${index + 1}`,
+    shift: `Batch #${index + 1}`,
+    confluencePageId: page.id,
+    confluencePageTitle: page.title,
+    confluencePageUrl: page.url,
+    expectedFieldKey: fieldKey,
+    candidateInputLots: [defectCode, cleanCode],
+    priorDefectProbability: 0.5,
+    ownerHint: {
+      role: `Line ${index + 1} Quality Lead`,
+      department: params.factoryName,
+      fallbackName: `Line ${index + 1} Supervisor`,
+    },
+  }));
+
+  const palletNodes: GraphNode[] = [];
+  const edges: GraphEdge[] = [];
+  const urgencies: Array<{ urgency: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW'; dest: string; hours: number }> = [
+    { urgency: 'CRITICAL', dest: 'Express Retail Distribution (< 4h cutoff)', hours: 4 },
+    { urgency: 'HIGH', dest: 'Regional Cold Hub (< 12h dispatch)', hours: 12 },
+    { urgency: 'MEDIUM', dest: 'Central Warehouse (48h hold)', hours: 48 },
+    { urgency: 'LOW', dest: 'Reserve Buffer Storage (96h)', hours: 96 },
+  ];
+
+  runNodes.forEach((run, idx) => {
+    const slot = urgencies[idx % urgencies.length];
+    const hasMixed = runNodes.length >= 2;
+    const directQty = hasMixed ? 2400 : 3000;
+    const palletId = `PAL-0${idx + 1}`;
+    palletNodes.push({
+      id: palletId,
+      code: palletId,
+      label: `Pallet ${palletId} — ${slot.dest.split(' (')[0]}`,
+      kind: 'FINISHED_PALLET',
+      quantity: directQty,
+      unit: 'bottles',
+      destination: slot.dest,
+      urgency: slot.urgency,
+      dispatchWindowHours: slot.hours,
+      isMixedPallet: false,
+    });
+    edges.push({
+      id: `E-${run.id}-${palletId}`,
+      from: run.id,
+      to: palletId,
+      quantity: directQty,
+      relation: 'PACKAGING_OUTPUT',
+      isTraceabilityCritical: true,
+    });
+  });
+
+  if (runNodes.length >= 2) {
+    const mixedId = `PAL-0${runNodes.length + 1}`;
+    const mixedQty = runNodes.length * 600;
+    palletNodes.push({
+      id: mixedId,
+      code: mixedId,
+      label: `Mixed Pallet ${mixedId} — Export Consolidation`,
+      kind: 'FINISHED_PALLET',
+      quantity: mixedQty,
+      unit: 'bottles',
+      destination: 'Export Consolidation Dock (Loading < 8h · Mixed Pallet)',
+      urgency: 'HIGH',
+      dispatchWindowHours: 8,
+      isMixedPallet: true,
+    });
+    for (const run of runNodes) {
+      edges.push({
+        id: `E-${run.id}-${mixedId}`,
+        from: run.id,
+        to: mixedId,
+        quantity: 600,
+        relation: 'PACKAGING_OUTPUT',
+        isTraceabilityCritical: true,
+      });
+    }
+  }
+
+  return {
+    schemaVersion: 2,
+    incidentIssueKey: params.incidentIssueKey,
+    incidentIssueId: params.incidentIssueId,
+    incidentTitle: params.incidentTitle,
+    factoryName: params.factoryName,
+    productName: params.productName,
+    supplierName: params.supplierName,
+    defectiveLotCode: defectCode,
+    clearedLotCodes: [cleanCode],
+    unitRecallCostUsd: params.unitRecallCostUsd,
+    currency: 'USD',
+    confluenceSpaceId: params.confluenceSpaceId,
+    confluenceSpaceKey: params.confluenceSpaceKey,
+    confluenceSpaceName: params.confluenceSpaceName,
+    isCustom: true,
+    nodes: [...rawNodes, ...runNodes, ...palletNodes],
+    edges,
+    createdAt: now,
+    updatedAt: now,
+    verificationTasks: {},
+    decisions: [],
+  };
+}
+
+/**
+ * One-Click Demo Seeder (SunPeak Beverages — Plant #04, Lot B17):
+ * Creates a real Jira incident (or attaches to current Jira issue) + 4 real Confluence v2 pages
+ * (2 complete, 2 with [MISSING]) + stores the 12,000-bottle DAG topology in Forge KVS.
+ */
+export async function seedDemoScenario(input: SeedDemoInput = {}): Promise<SeedDemoResult> {
   const currentUser = await getCurrentJiraUser();
   const { spaces, confluenceBaseUrl } = await listConfluenceSpaces();
 
   if (spaces.length === 0) {
     throw new Error(
-      'Aucun espace Confluence accessible trouvé sur cette instance. Créez ou ouvrez un espace Confluence puis réessayez.'
+      'No accessible Confluence space found on this site. Please create or open a Confluence space and try again.'
     );
   }
 
@@ -333,11 +520,15 @@ export async function seedFasoMangueDemo(input: SeedDemoInput = {}): Promise<See
     currentUser.siteBaseUrl ??
     (confluenceBaseUrl ? new URL(confluenceBaseUrl).origin : undefined);
 
+  const factoryName = 'SunPeak Beverages — Plant #04 (Austin, TX)';
+  const productName = 'Organic Mango & Citrus Juice 1L';
+  const supplierName = 'ApexCap Packaging Inc.';
+  const defectiveLotCode = 'B17';
+
   let incidentIssueKey: string;
   let incidentIssueId: string | undefined;
   let incidentIssueUrl: string;
-  let incidentTitle =
-    '[FasoMangue Bobo-Dioulasso] Alerte Lot bouchons B17 — Investigation traçabilité (12 000 btl)';
+  let incidentTitle = `[SunPeak Plant #04] Supplier Defect Alert — Cap Lot ${defectiveLotCode} (12,000 bottles)`;
 
   if (input.existingIssueKey) {
     const existing = await getJiraIssue(input.existingIssueKey);
@@ -352,7 +543,7 @@ export async function seedFasoMangueDemo(input: SeedDemoInput = {}): Promise<See
       const projects = await listJiraProjects();
       if (projects.length === 0) {
         throw new Error(
-          'Aucun projet Jira accessible trouvé sur cette instance pour créer le ticket d’incident.'
+          'No accessible Jira project found on this site to create the quality incident.'
         );
       }
       projectKey = projects[0].key;
@@ -361,10 +552,10 @@ export async function seedFasoMangueDemo(input: SeedDemoInput = {}): Promise<See
     const createdIssue = await createDemoIncidentIssue({
       projectKey,
       summary: incidentTitle,
-      factoryName: 'FasoMangue — Usine Bobo-Dioulasso',
-      productName: 'Jus de Mangue Brooks Pur Jus 1L',
-      supplierName: 'FasoPack SARL',
-      defectiveLotCode: 'B17',
+      factoryName,
+      productName,
+      supplierName,
+      defectiveLotCode,
       siteBaseUrl,
     });
 
@@ -373,11 +564,10 @@ export async function seedFasoMangueDemo(input: SeedDemoInput = {}): Promise<See
     incidentIssueUrl = createdIssue.issueUrl;
   }
 
-  // Create the 4 real Confluence production log pages sequentially to avoid space write contention
   const createdPages: SeedDemoResult['createdPages'] = [];
   const pagesByNodeId: Record<string, { pageId: string; title: string; url: string }> = {};
 
-  for (const blueprint of FASOMANGUE_RUN_BLUEPRINTS) {
+  for (const blueprint of SUNPEAK_RUN_BLUEPRINTS) {
     const pageTitle = `[LotLens ${incidentIssueKey}] ${blueprint.titleSuffix}`;
     const storageHtml = buildProductionLogStorageHtml(blueprint, incidentIssueKey);
     const created = await createConfluencePage({
@@ -402,10 +592,224 @@ export async function seedFasoMangueDemo(input: SeedDemoInput = {}): Promise<See
     });
   }
 
-  const topology = buildFasoMangueTopology({
+  const topology = buildSunPeakTopology({
     incidentIssueKey,
     incidentIssueId,
     incidentTitle,
+    factoryName,
+    productName,
+    supplierName,
+    defectiveLotCode,
+    cleanLotCode: 'B16',
+    fieldKey: 'Cap Lot',
+    unitRecallCostUsd: 1.25,
+    isCustom: false,
+    confluenceSpaceId: chosenSpace.id,
+    confluenceSpaceKey: chosenSpace.key,
+    confluenceSpaceName: chosenSpace.name,
+    pagesByNodeId,
+  });
+
+  await saveIncidentTopology(topology);
+
+  return {
+    incidentIssueKey,
+    incidentIssueUrl,
+    confluenceSpaceId: chosenSpace.id,
+    confluenceSpaceName: chosenSpace.name,
+    createdPages,
+    topology,
+  };
+}
+
+/**
+ * Custom Quality Investigation Builder:
+ * Enables judges and operations teams to create bespoke traceability investigations for ANY
+ * facility, product, defective lot code, and unit recall cost — either by generating tailored
+ * Confluence logs OR by linking existing real Confluence pages directly from their workspace.
+ */
+export async function createCustomInvestigation(
+  input: CustomInvestigationInput
+): Promise<SeedDemoResult> {
+  const factoryName = input.factoryName.trim();
+  const productName = input.productName.trim();
+  const supplierName = input.supplierName.trim() || 'Tier-1 Component Supplier';
+  const defectiveLotCode = input.defectiveLotCode.trim().toUpperCase();
+  const cleanLotCode = input.cleanLotCode.trim().toUpperCase();
+  const fieldKey = input.fieldKey.trim() || 'Cap Lot';
+  const unitRecallCostUsd =
+    Number.isFinite(input.unitRecallCostUsd) && input.unitRecallCostUsd > 0
+      ? Math.round(input.unitRecallCostUsd * 100) / 100
+      : 1.25;
+
+  if (!factoryName || !productName || !defectiveLotCode || !cleanLotCode) {
+    throw new Error(
+      'Facility name, product name, defective lot code, and certified clean lot code are all required.'
+    );
+  }
+  if (defectiveLotCode === cleanLotCode) {
+    throw new Error('Defective lot code and clean lot code must be distinct.');
+  }
+
+  const currentUser = await getCurrentJiraUser();
+  const { spaces, confluenceBaseUrl } = await listConfluenceSpaces();
+  const chosenSpace = spaces.find((s) => s.id === input.spaceId) ?? spaces[0];
+  if (!chosenSpace) {
+    throw new Error('No accessible Confluence space found.');
+  }
+
+  const siteBaseUrl =
+    currentUser.siteBaseUrl ??
+    (confluenceBaseUrl ? new URL(confluenceBaseUrl).origin : undefined);
+
+  let incidentIssueKey: string;
+  let incidentIssueId: string | undefined;
+  let incidentIssueUrl: string;
+  const incidentTitle = `[${factoryName}] Quality Traceability — ${fieldKey} ${defectiveLotCode} (${productName})`;
+
+  if (input.existingIssueKey) {
+    const existing = await getJiraIssue(input.existingIssueKey);
+    incidentIssueKey = existing.key;
+    incidentIssueId = existing.id;
+    const origin = existing.siteBaseUrl ?? siteBaseUrl ?? '';
+    incidentIssueUrl = origin ? `${origin}/browse/${existing.key}` : `/browse/${existing.key}`;
+  } else {
+    let projectKey = input.projectKey;
+    if (!projectKey) {
+      const projects = await listJiraProjects();
+      if (projects.length === 0) {
+        throw new Error('No accessible Jira project found.');
+      }
+      projectKey = projects[0].key;
+    }
+
+    const createdIssue = await createDemoIncidentIssue({
+      projectKey,
+      summary: incidentTitle,
+      factoryName,
+      productName,
+      supplierName,
+      defectiveLotCode,
+      siteBaseUrl,
+    });
+    incidentIssueKey = createdIssue.issueKey;
+    incidentIssueId = createdIssue.issueId;
+    incidentIssueUrl = createdIssue.issueUrl;
+  }
+
+  if (input.mode === 'LINK_EXISTING_PAGES') {
+    const requestedIds = (input.existingPageIds ?? []).filter(Boolean);
+    if (requestedIds.length < 2) {
+      throw new Error(
+        'Please select at least 2 existing Confluence pages to build a custom production lineage graph.'
+      );
+    }
+    const spacePages = await listConfluencePagesInSpace(chosenSpace.id, siteBaseUrl);
+    const matchedPages = requestedIds
+      .map((id) => spacePages.find((p) => p.id === id))
+      .filter((p): p is NonNullable<typeof p> => Boolean(p));
+
+    if (matchedPages.length < 2) {
+      throw new Error('Could not resolve the selected Confluence pages in the target space.');
+    }
+
+    const topology = buildLinkedPagesTopology({
+      incidentIssueKey,
+      incidentIssueId,
+      incidentTitle,
+      factoryName,
+      productName,
+      supplierName,
+      defectiveLotCode,
+      cleanLotCode,
+      fieldKey,
+      unitRecallCostUsd,
+      confluenceSpaceId: chosenSpace.id,
+      confluenceSpaceKey: chosenSpace.key,
+      confluenceSpaceName: chosenSpace.name,
+      linkedPages: matchedPages,
+    });
+
+    await saveIncidentTopology(topology);
+
+    return {
+      incidentIssueKey,
+      incidentIssueUrl,
+      confluenceSpaceId: chosenSpace.id,
+      confluenceSpaceName: chosenSpace.name,
+      createdPages: matchedPages.map((p, i) => ({
+        nodeId: `RUN-0${i + 1}`,
+        pageId: p.id,
+        title: p.title,
+        url: p.url,
+        isComplete: false,
+      })),
+      topology,
+    };
+  }
+
+  // Mode: GENERATE_LOGS with custom factory, product, lot codes, field name, and cost
+  const createdPages: SeedDemoResult['createdPages'] = [];
+  const pagesByNodeId: Record<string, { pageId: string; title: string; url: string }> = {};
+
+  for (const bp of SUNPEAK_RUN_BLUEPRINTS) {
+    const customLotValue = bp.isComplete
+      ? bp.capLotValue === 'B17'
+        ? defectiveLotCode
+        : cleanLotCode
+      : '[MISSING]';
+
+    const customBp: DemoProductionLogBlueprint = {
+      ...bp,
+      capLotValue: customLotValue,
+      notes: bp.isComplete
+        ? `Verified production shift using ${fieldKey} ${customLotValue}.`
+        : `Unrecorded changeover between ${defectiveLotCode} and ${cleanLotCode}. Verify shop-floor clipboard and update ${fieldKey}.`,
+    };
+
+    const pageTitle = `[LotLens ${incidentIssueKey}] ${bp.code} — ${productName}`;
+    const storageHtml = buildProductionLogStorageHtml(customBp, incidentIssueKey, {
+      factoryName,
+      productName,
+      fieldKey,
+      cleanLotCode,
+      defectiveLotCode,
+    });
+
+    const created = await createConfluencePage({
+      spaceId: chosenSpace.id,
+      title: pageTitle,
+      storageHtml,
+      siteBaseUrl,
+    });
+
+    pagesByNodeId[bp.nodeId] = {
+      pageId: created.pageId,
+      title: created.title,
+      url: created.url,
+    };
+
+    createdPages.push({
+      nodeId: bp.nodeId,
+      pageId: created.pageId,
+      title: created.title,
+      url: created.url,
+      isComplete: bp.isComplete,
+    });
+  }
+
+  const topology = buildSunPeakTopology({
+    incidentIssueKey,
+    incidentIssueId,
+    incidentTitle,
+    factoryName,
+    productName,
+    supplierName,
+    defectiveLotCode,
+    cleanLotCode,
+    fieldKey,
+    unitRecallCostUsd,
+    isCustom: true,
     confluenceSpaceId: chosenSpace.id,
     confluenceSpaceKey: chosenSpace.key,
     confluenceSpaceName: chosenSpace.name,

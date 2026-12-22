@@ -1,5 +1,6 @@
 import api, { route } from '@forge/api';
 import {
+  ConfluencePageOption,
   ConfluenceSpaceOption,
   GraphNode,
   IncidentTopology,
@@ -15,6 +16,24 @@ interface ConfluenceSpacesApiResponse {
     name: string;
     type?: string;
     status?: string;
+  }>;
+  _links?: {
+    base?: string;
+  };
+}
+
+interface ConfluencePagesListApiResponse {
+  results?: Array<{
+    id: string;
+    title: string;
+    spaceId?: string;
+    version?: {
+      number: number;
+    };
+    _links?: {
+      webui?: string;
+      base?: string;
+    };
   }>;
   _links?: {
     base?: string;
@@ -70,6 +89,13 @@ export interface CreatedConfluencePage {
   versionNumber: number;
 }
 
+interface ResponseLike {
+  ok: boolean;
+  status: number;
+  json: () => Promise<unknown>;
+  text: () => Promise<string>;
+}
+
 function decodeHtmlEntities(input: string): string {
   return input
     .replace(/&nbsp;/gi, ' ')
@@ -85,7 +111,7 @@ function decodeHtmlEntities(input: string): string {
 }
 
 function stripStorageHtml(html: string): string {
-  // Preserve Confluence status macro title parameter so users who insert a Status macro still parse cleanly
+  // Preserve Confluence Status macro title so users inserting Status lozenges parse cleanly
   const withMacros = html.replace(
     /<ac:structured-macro[^>]*ac:name="status"[^>]*>[\s\S]*?<ac:parameter[^>]*ac:name="title"[^>]*>([\s\S]*?)<\/ac:parameter>[\s\S]*?<\/ac:structured-macro>/gi,
     ' $1 '
@@ -111,8 +137,8 @@ function normalizeFieldKey(key: string): string {
 
 /**
  * Extracts a structured lot code from a parsed field value.
- * Handles direct codes ("B16", "B17"), prefixed forms ("Lot B16", "B17 (vérifié)"),
- * and missing markers ("[MANQUANT]", "TBD", empty).
+ * Handles direct codes ("B16", "B17"), prefixed forms ("Lot B16", "B17 (verified)"),
+ * and missing markers ("[MISSING]", "TBD", "UNKNOWN", empty).
  */
 export function extractLotCodeFromFieldValue(rawValue: string | undefined): string | null {
   if (!rawValue) {
@@ -123,18 +149,15 @@ export function extractLotCodeFromFieldValue(rawValue: string | undefined): stri
     return null;
   }
 
-  // If the entire normalized text is a clean code like B16, B17, CAP-B17
   if (/^[A-Z0-9][A-Z0-9_-]{1,20}$/.test(direct)) {
     return direct;
   }
 
-  // Check for explicit missing tokens inside descriptive text (e.g., "[MANQUANT] - vérifier fiche papier")
-  if (/\[?\s*(MANQUANT|MISSING|A\s*COMPLETER|À\s*COMPLÉTER|INCONNU|TBD)\s*\]?/i.test(rawValue)) {
+  if (/\[?\s*(MISSING|MANQUANT|TO\s*VERIFY|UNVERIFIED|UNKNOWN|TBD|PENDING)\s*\]?/i.test(rawValue)) {
     return null;
   }
 
-  // Extract patterns like "Lot B16", "Lot bouchons : B17", "B16 (confirmé par opérateur)"
-  const lotMatch = direct.match(/\b(?:LOT\s*)?([A-Z]{1,4}[-_]?\d{1,6}[A-Z0-9-]*)\b/);
+  const lotMatch = direct.match(/\b(?:LOT\s*|BATCH\s*)?([A-Z]{1,4}[-_]?\d{1,6}[A-Z0-9-]*)\b/);
   if (lotMatch && lotMatch[1]) {
     return normalizeLotCode(lotMatch[1]);
   }
@@ -148,7 +171,7 @@ export function extractLotCodeFromFieldValue(rawValue: string | undefined): stri
  */
 export function parseProductionRecordHtml(
   storageHtml: string,
-  expectedFieldKey = 'Lot bouchons'
+  expectedFieldKey = 'Cap Lot'
 ): {
   rawFields: Record<string, string>;
   resolvedLotCode: string | null;
@@ -159,7 +182,7 @@ export function parseProductionRecordHtml(
 } {
   const rawFields: Record<string, string> = {};
 
-  // 1. Parse HTML table rows (<tr><td>Key</td><td>Value</td></tr> or <th>Key</th><td>Value</td>)
+  // 1. Parse HTML table rows (<tr><td>Field</td><td>Value</td></tr>)
   const rowRegex = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi;
   let rowMatch: RegExpExecArray | null = rowRegex.exec(storageHtml);
   while (rowMatch !== null) {
@@ -175,14 +198,19 @@ export function parseProductionRecordHtml(
       const key = cells[0].replace(/:\s*$/, '').trim();
       const val = cells[1].trim();
       const normalizedKey = normalizeFieldKey(key);
-      if (key && normalizedKey !== 'champ' && normalizedKey !== 'field' && normalizedKey !== 'parametre') {
+      if (
+        key &&
+        normalizedKey !== 'field' &&
+        normalizedKey !== 'parameter' &&
+        normalizedKey !== 'champ'
+      ) {
         rawFields[key] = val;
       }
     }
     rowMatch = rowRegex.exec(storageHtml);
   }
 
-  // 2. Fallback: parse plain lines "Key: Value" / "Key : Value" in case user edited outside the table
+  // 2. Fallback: parse plain lines "Field: Value" in case user edited outside the table
   const plainText = stripStorageHtml(storageHtml);
   for (const line of plainText.split('\n')) {
     const colonMatch = line.match(/^([^:]{2,50})\s*:\s*(.+)$/);
@@ -202,12 +230,15 @@ export function parseProductionRecordHtml(
   const targetNormalized = normalizeFieldKey(expectedFieldKey);
   const candidateFieldAliases = new Set([
     targetNormalized,
-    'lot bouchons',
-    'lot bouchon',
-    'code lot bouchons',
     'cap lot',
     'cap batch',
-    'lot capsules',
+    'bottle cap lot',
+    'component lot',
+    'input lot',
+    'supplier lot',
+    'lot code',
+    'lot bouchons',
+    'lot bouchon',
   ]);
 
   let matchedValue: string | undefined;
@@ -221,11 +252,15 @@ export function parseProductionRecordHtml(
     }
     if (
       !operatorMention &&
-      (norm.includes('operateur') || norm.includes('responsable') || norm.includes('chef equipe'))
+      (norm.includes('operator') ||
+        norm.includes('supervisor') ||
+        norm.includes('lead') ||
+        norm.includes('owner') ||
+        norm.includes('operateur'))
     ) {
       operatorMention = v;
     }
-    if (!shiftLabel && (norm.includes('equipe') || norm.includes('quart') || norm.includes('shift'))) {
+    if (!shiftLabel && (norm.includes('shift') || norm.includes('team') || norm.includes('equipe'))) {
       shiftLabel = v;
     }
   }
@@ -284,7 +319,7 @@ export async function listConfluenceSpaces(): Promise<{
   if (!globalResp.ok) {
     const errText = await globalResp.text();
     throw new Error(
-      `Impossible de lister les espaces Confluence (${globalResp.status}): ${errText.slice(0, 240)}`
+      `Unable to list Confluence spaces (${globalResp.status}): ${errText.slice(0, 240)}`
     );
   }
 
@@ -313,6 +348,41 @@ export async function listConfluenceSpaces(): Promise<{
     })),
     confluenceBaseUrl,
   };
+}
+
+/**
+ * Lists existing pages inside a Confluence space so users can link their own real Confluence
+ * production logs in Custom Investigation mode.
+ */
+export async function listConfluencePagesInSpace(
+  spaceId: string,
+  siteBaseUrl?: string
+): Promise<ConfluencePageOption[]> {
+  if (!spaceId) {
+    return [];
+  }
+  const resp = await api
+    .asUser()
+    .requestConfluence(route`/wiki/api/v2/spaces/${spaceId}/pages?limit=25&status=current&sort=-modified-date`, {
+      headers: { Accept: 'application/json' },
+    });
+
+  if (!resp.ok) {
+    const errText = await resp.text();
+    throw new Error(
+      `Unable to list Confluence pages in space ${spaceId} (${resp.status}): ${errText.slice(0, 200)}`
+    );
+  }
+
+  const data = (await resp.json()) as ConfluencePagesListApiResponse;
+  const baseUrl = data._links?.base ?? siteBaseUrl;
+
+  return (data.results ?? []).map((p) => ({
+    id: p.id,
+    title: p.title,
+    url: buildAbsoluteConfluenceUrl(baseUrl, { webui: p._links?.webui, base: data._links?.base }),
+    versionNumber: p.version?.number ?? 1,
+  }));
 }
 
 /**
@@ -347,21 +417,20 @@ export async function createConfluencePage(params: {
 
   let response = await attemptCreate(params.title);
 
-  // Handle duplicate page title gracefully on repeated demo initializations
   if (response.status === 400) {
     const text = await response.text();
     if (/already exists/i.test(text)) {
       const suffix = new Date().toISOString().slice(11, 19).replace(/:/g, '');
       response = await attemptCreate(`${params.title} (${suffix})`);
     } else {
-      throw new Error(`Erreur création page Confluence (${response.status}): ${text.slice(0, 260)}`);
+      throw new Error(`Failed to create Confluence page (${response.status}): ${text.slice(0, 260)}`);
     }
   }
 
   if (!response.ok) {
     const errText = await response.text();
     throw new Error(
-      `Échec création page Confluence "${params.title}" (${response.status}): ${errText.slice(0, 260)}`
+      `Failed to create Confluence page "${params.title}" (${response.status}): ${errText.slice(0, 260)}`
     );
   }
 
@@ -373,13 +442,6 @@ export async function createConfluencePage(params: {
     url: buildAbsoluteConfluenceUrl(params.siteBaseUrl, data._links),
     versionNumber: data.version?.number ?? 1,
   };
-}
-
-interface ResponseLike {
-  ok: boolean;
-  status: number;
-  json: () => Promise<unknown>;
-  text: () => Promise<string>;
 }
 
 /**
@@ -400,7 +462,7 @@ export async function readConfluenceProductionRecord(
       resolvedLotCode: null,
       isMissing: true,
       parseStatus: 'PAGE_UNREACHABLE',
-      parseWarning: 'Aucune page Confluence associée à ce lot de production.',
+      parseWarning: 'No Confluence page is linked to this production run.',
     };
   }
 
@@ -423,13 +485,13 @@ export async function readConfluenceProductionRecord(
       resolvedLotCode: null,
       isMissing: true,
       parseStatus: 'PAGE_UNREACHABLE',
-      parseWarning: `HTTP ${response.status} lors de la lecture Confluence (${errText.slice(0, 140)}).`,
+      parseWarning: `HTTP ${response.status} reading Confluence page (${errText.slice(0, 140)}).`,
     };
   }
 
   const page = (await response.json()) as ConfluencePageApiResponse;
   const storageHtml = page.body?.storage?.value ?? '';
-  const parsed = parseProductionRecordHtml(storageHtml, node.expectedFieldKey ?? 'Lot bouchons');
+  const parsed = parseProductionRecordHtml(storageHtml, node.expectedFieldKey ?? 'Cap Lot');
   const computedUrl =
     buildAbsoluteConfluenceUrl(siteBaseUrl, page._links) || node.confluencePageUrl || '';
 
@@ -448,7 +510,7 @@ export async function readConfluenceProductionRecord(
     parseStatus: parsed.parseStatus,
     parseWarning:
       parsed.parseStatus === 'PARSE_ERROR'
-        ? `Champ "${node.expectedFieldKey ?? 'Lot bouchons'}" introuvable dans la page Confluence.`
+        ? `Field "${node.expectedFieldKey ?? 'Cap Lot'}" was not found on this Confluence page. Add a table row or line "${node.expectedFieldKey ?? 'Cap Lot'}: <LOT_CODE>".`
         : undefined,
     operatorMention: parsed.operatorMention,
     shiftLabel: parsed.shiftLabel,
@@ -494,7 +556,7 @@ export async function fetchAllProductionRecords(
     .map((r) => ({
       nodeId: r.nodeId,
       pageId: r.pageId || undefined,
-      message: r.parseWarning ?? 'Erreur lors de la lecture du registre Confluence.',
+      message: r.parseWarning ?? 'Error reading linked Confluence production log.',
     }));
 
   return { records, errors };

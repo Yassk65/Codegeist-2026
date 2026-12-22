@@ -25,20 +25,20 @@ export interface PropagationOutput {
 
 const MISSING_VALUE_TOKENS = new Set([
   '',
+  '[MISSING]',
+  'MISSING',
   '[MANQUANT]',
   'MANQUANT',
-  'MISSING',
-  '[MISSING]',
   'TBD',
   'TODO',
   'N/A',
   'NA',
   'UNKNOWN',
-  'INCONNU',
+  'UNVERIFIED',
+  'PENDING',
   '?',
   '-',
   'NONE',
-  'AUCUN',
 ]);
 
 /**
@@ -56,7 +56,7 @@ export function normalizeLotCode(raw: string | null | undefined): string | null 
   if (MISSING_VALUE_TOKENS.has(upper)) {
     return null;
   }
-  if (/^\[?\s*(MANQUANT|MISSING|A\s*COMPLETER|À\s*COMPLÉTER|INCONNU|TBD)\s*\]?$/i.test(cleaned)) {
+  if (/^\[?\s*(MISSING|MANQUANT|TBD|TO\s*VERIFY|UNVERIFIED|UNKNOWN|PENDING)\s*\]?$/i.test(cleaned)) {
     return null;
   }
   return upper;
@@ -104,7 +104,7 @@ export function topologicalSortDag(topology: IncidentTopology): {
     inDegree[edge.to] += 1;
   }
 
-  // Deterministic queue ordering by node ID to guarantee reproducible evaluation order.
+  // Deterministic queue ordering by node ID guarantees reproducible evaluation order.
   const queue = topology.nodes
     .map((n) => n.id)
     .filter((id) => inDegree[id] === 0)
@@ -175,16 +175,16 @@ export function propagateGraph(
 
       if (node.isDefectSource || (defectCode !== null && normalizedNodeCode === defectCode)) {
         status = 'CONFIRMED';
-        reasons.push(`Lot intrant signalé défectueux par le fournisseur (${node.code}).`);
+        reasons.push(`Supplier flagged raw material lot ${node.code} as defective.`);
       } else if (
         node.isClearedSource ||
         (normalizedNodeCode !== null && clearedSet.has(normalizedNodeCode))
       ) {
         status = 'CLEARED';
-        reasons.push(`Lot intrant certifié conforme (${node.code}).`);
+        reasons.push(`Certified clean supplier lot (${node.code}).`);
       } else {
         status = 'UNCERTAIN';
-        reasons.push(`Statut qualité non certifié pour l'intrant ${node.code}.`);
+        reasons.push(`Quality status unverified for raw material lot ${node.code}.`);
       }
 
       evaluationsById[nodeId] = {
@@ -216,34 +216,34 @@ export function propagateGraph(
       if (confirmedUpstream.length > 0) {
         status = 'CONFIRMED';
         reasons.push(
-          `Contamination confirmée via l'intrant amont ${confirmedUpstream.map((u) => u.node.code).join(', ')}.`
+          `Confirmed contamination from upstream input ${confirmedUpstream.map((u) => u.node.code).join(', ')}.`
         );
       } else if (resolvedLotCode !== null) {
         if (defectCode !== null && resolvedLotCode === defectCode) {
           status = 'CONFIRMED';
           reasons.push(
             hasOverride
-              ? `Simulation : si le registre révèle le lot défectueux ${resolvedLotCode}.`
-              : `Registre Confluence confirme l'utilisation du lot défectueux ${resolvedLotCode}.`
+              ? `Simulation: production log reveals defective lot ${resolvedLotCode}.`
+              : `Confluence log confirms defective lot ${resolvedLotCode} was used.`
           );
         } else if (uncertainUpstream.length > 0) {
           status = 'UNCERTAIN';
           reasons.push(
-            `Lot ${resolvedLotCode} consigné mais dépendance amont incertaine (${uncertainUpstream.map((u) => u.node.code).join(', ')}).`
+            `Lot ${resolvedLotCode} recorded, but upstream dependency remains uncertain (${uncertainUpstream.map((u) => u.node.code).join(', ')}).`
           );
         } else {
           status = 'CLEARED';
           if (clearedSet.has(resolvedLotCode)) {
             reasons.push(
               hasOverride
-                ? `Simulation : si le registre révèle le lot conforme ${resolvedLotCode}.`
-                : `Registre Confluence confirme le lot conforme ${resolvedLotCode}.`
+                ? `Simulation: production log reveals certified clean lot ${resolvedLotCode}.`
+                : `Confluence log confirms certified clean lot ${resolvedLotCode}.`
             );
           } else {
             reasons.push(
               hasOverride
-                ? `Simulation : lot ${resolvedLotCode} distinct du lot défectueux ${defectCode ?? topology.defectiveLotCode}.`
-                : `Registre Confluence indique le lot ${resolvedLotCode} (distinct du lot défectueux ${defectCode ?? topology.defectiveLotCode}).`
+                ? `Simulation: lot ${resolvedLotCode} is distinct from defective lot ${defectCode ?? topology.defectiveLotCode}.`
+                : `Confluence log records lot ${resolvedLotCode} (distinct from defective lot ${defectCode ?? topology.defectiveLotCode}).`
             );
           }
         }
@@ -252,15 +252,15 @@ export function propagateGraph(
         missingEvidenceId = deriveEvidenceId(nodeId);
         if (record?.parseStatus === 'PAGE_UNREACHABLE') {
           reasons.push(
-            `Page Confluence inaccessible (${record.parseWarning ?? 'erreur lecture'}) — preuve manquante requise.`
+            `Confluence log unreachable (${record.parseWarning ?? 'read error'}) — verification required.`
           );
         } else if (record?.parseStatus === 'PARSE_ERROR') {
           reasons.push(
-            `Champ « ${node.expectedFieldKey ?? 'Lot bouchons'} » introuvable sur la page Confluence.`
+            `Field "${node.expectedFieldKey ?? 'Cap Lot'}" not found on the linked Confluence page.`
           );
         } else {
           reasons.push(
-            `Champ « ${node.expectedFieldKey ?? 'Lot bouchons'} » marqué [MANQUANT] dans le registre Confluence.`
+            `Field "${node.expectedFieldKey ?? 'Cap Lot'}" is marked [MISSING] in the Confluence production log.`
           );
         }
       }
@@ -292,28 +292,28 @@ export function propagateGraph(
       const parentCodes = confirmedParents.map((p) => p.node.code).join(', ');
       if (node.isMixedPallet || upstreamEvals.length > 1) {
         reasons.push(
-          `Palette mixte contaminée par le lot confirmé ${parentCodes} (règle de précaution).`
+          `Mixed pallet confirmed contaminated via ${parentCodes} (precautionary food-safety rule).`
         );
       } else {
-        reasons.push(`Issue du lot de production confirmé contaminé ${parentCodes}.`);
+        reasons.push(`Produced from confirmed defective run ${parentCodes}.`);
       }
     } else if (uncertainParents.length > 0) {
       status = 'UNCERTAIN';
       const parentCodes = uncertainParents.map((p) => p.node.code).join(', ');
       if (node.isMixedPallet || upstreamEvals.length > 1) {
         reasons.push(
-          `Palette mixte en attente de preuve sur : ${parentCodes} (${clearedParents.length} source(s) déjà écartée(s)).`
+          `Mixed pallet awaiting proof for: ${parentCodes} (${clearedParents.length} source run(s) already cleared).`
         );
       } else {
-        reasons.push(`Preuve manquante sur le lot source ${parentCodes}.`);
+        reasons.push(`Missing traceability proof on upstream run ${parentCodes}.`);
       }
     } else if (upstreamEvals.length > 0) {
       status = 'CLEARED';
       const parentCodes = clearedParents.map((p) => p.node.code).join(', ');
-      reasons.push(`Toutes les sources amont sont prouvées conformes (${parentCodes}).`);
+      reasons.push(`All upstream source runs verified clean (${parentCodes}).`);
     } else {
       status = 'UNCERTAIN';
-      reasons.push('Aucune arête de traçabilité amont reliée à cette palette.');
+      reasons.push('No upstream traceability edges linked to this finished pallet.');
     }
 
     evaluationsById[nodeId] = {
@@ -339,7 +339,7 @@ export function propagateGraph(
 }
 
 /**
- * Computes finished-goods scope KPIs and financial recall impact from evaluated DAG nodes.
+ * Computes finished-goods scope KPIs and USD financial recall impact from evaluated DAG nodes.
  */
 export function computeScopeMetrics(
   topology: IncidentTopology,
@@ -370,7 +370,7 @@ export function computeScopeMetrics(
 
   const totalBottles = confirmedBottles + uncertainBottles + clearedBottles;
   const totalPallets = pallets.length;
-  const unitCost = topology.unitRecallCostEur;
+  const unitCost = topology.unitRecallCostUsd;
   const missingEvidenceCount = runs.filter((r) => Boolean(r.missingEvidenceId)).length;
   const totalRecordsCount = runs.length;
   const completeRecordsCount = totalRecordsCount - missingEvidenceCount;
@@ -378,10 +378,10 @@ export function computeScopeMetrics(
   const uncertaintyRatioPct =
     totalBottles > 0 ? Math.round((uncertainBottles / totalBottles) * 1000) / 10 : 0;
 
-  const confirmedRecallCostEur = roundCurrency(confirmedBottles * unitCost);
-  const uncertainExposureCostEur = roundCurrency(uncertainBottles * unitCost);
-  const alreadySavedCostEur = roundCurrency(clearedBottles * unitCost);
-  const blanketRecallCostEur = roundCurrency(totalBottles * unitCost);
+  const confirmedRecallCostUsd = roundCurrency(confirmedBottles * unitCost);
+  const uncertainExposureCostUsd = roundCurrency(uncertainBottles * unitCost);
+  const alreadySavedCostUsd = roundCurrency(clearedBottles * unitCost);
+  const blanketRecallCostUsd = roundCurrency(totalBottles * unitCost);
 
   return {
     totalBottles,
@@ -393,11 +393,11 @@ export function computeScopeMetrics(
     uncertainPallets,
     clearedPallets,
     uncertaintyRatioPct,
-    confirmedRecallCostEur,
-    uncertainExposureCostEur,
-    avoidableRecallCostEur: uncertainExposureCostEur,
-    alreadySavedCostEur,
-    blanketRecallCostEur,
+    confirmedRecallCostUsd,
+    uncertainExposureCostUsd,
+    avoidableRecallCostUsd: uncertainExposureCostUsd,
+    alreadySavedCostUsd,
+    blanketRecallCostUsd,
     missingEvidenceCount,
     completeRecordsCount,
     totalRecordsCount,

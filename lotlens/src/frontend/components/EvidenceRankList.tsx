@@ -75,12 +75,16 @@ function ownerSourceLabel(source: OwnerSource): {
     case 'TEAMWORK_GRAPH':
       return { label: 'Teamwork Graph', appearance: 'new' };
     case 'CONFLUENCE_FALLBACK':
-      return { label: 'Confluence (fallback TWG)', appearance: 'inprogress' };
+      return { label: 'Confluence (TWG Fallback)', appearance: 'inprogress' };
     case 'JIRA_FALLBACK':
-      return { label: 'Jira (fallback TWG)', appearance: 'default' };
+      return { label: 'Jira (TWG Fallback)', appearance: 'default' };
     default:
-      return { label: 'Registre atelier', appearance: 'default' };
+      return { label: 'Shift Log Hint', appearance: 'default' };
   }
+}
+
+function fmtUsd(amount: number): string {
+  return `$${amount.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
 }
 
 export const EvidenceRankList: React.FC<EvidenceRankListProps> = ({
@@ -92,12 +96,11 @@ export const EvidenceRankList: React.FC<EvidenceRankListProps> = ({
     return (
       <SectionMessage
         appearance="success"
-        title="Aucune preuve manquante restante"
+        title="All production traceability proofs verified"
       >
         <Text>
-          Tous les registres Confluence liés à cet incident sont complets et vérifiés.
-          Le périmètre de rappel confirmé et les palettes écartées sont prêts pour la
-          validation finale du Responsable Qualité.
+          Every linked Confluence production log is complete. Confirmed recall pallets and cleared
+          pallets are fully separated and ready for Quality Manager sign-off.
         </Text>
       </SectionMessage>
     );
@@ -107,11 +110,11 @@ export const EvidenceRankList: React.FC<EvidenceRankListProps> = ({
     <Stack space="space.200">
       <Stack space="space.050">
         <Heading size="small">
-          Preuves manquantes classées par Valeur de l’Information (VOI)
+          Missing Proofs Ranked by Value of Information (VOI)
         </Heading>
         <Text size="small" color="color.text.subtle">
-          LotLens simule chaque scénario contrefactuel pondéré par l’urgence d’expédition
-          pour indiquer exactement quelle preuve chercher en premier.
+          LotLens simulates counterfactual lot outcomes weighted by shipping urgency to prove
+          mathematically which missing record should be verified first.
         </Text>
       </Stack>
 
@@ -128,7 +131,7 @@ export const EvidenceRankList: React.FC<EvidenceRankListProps> = ({
               <Inline spread="space-between" alignBlock="center" shouldWrap>
                 <Inline space="space.100" alignBlock="center" shouldWrap>
                   <Lozenge appearance={isTop ? 'removed' : 'default'} isBold={isTop}>
-                    {isTop ? `#1 PRIORITÉ` : `#${ev.rank}`}
+                    {isTop ? '#1 TOP PRIORITY' : `#${ev.rank}`}
                   </Lozenge>
                   <Heading size="small">
                     {ev.nodeCode} — {ev.fieldKey}
@@ -138,13 +141,15 @@ export const EvidenceRankList: React.FC<EvidenceRankListProps> = ({
 
                 <Inline space="space.100" alignBlock="center">
                   <Lozenge appearance={urgencyAppearance(ev.maxUrgency)}>
-                    Urgence {ev.maxUrgency}
+                    {ev.maxUrgency} URGENCY
                   </Lozenge>
                   <Inline space="space.050" alignBlock="center">
                     <Text size="small" color="color.text.subtle">
-                      VOI
+                      VOI Score
                     </Text>
-                    <Badge appearance="primary">{ev.voiScore}</Badge>
+                    <Badge appearance="primary" max={false}>
+                      {ev.voiScore}
+                    </Badge>
                   </Inline>
                 </Inline>
               </Inline>
@@ -155,13 +160,13 @@ export const EvidenceRankList: React.FC<EvidenceRankListProps> = ({
 
               <TagGroup>
                 {ev.affectedPalletCodes.map((palletCode) => (
-                  <Tag key={palletCode} text={`Palette ${palletCode}`} color="blueLight" />
+                  <Tag key={palletCode} text={`Pallet ${palletCode}`} color="blueLight" />
                 ))}
                 {ev.touchesMixedPallet && (
-                  <Tag text="Impacte palette mixte" color="purpleLight" />
+                  <Tag text="Impacts Mixed Pallet" color="purpleLight" />
                 )}
                 <Tag
-                  text={`Jusqu’à ${ev.maxAvoidableRecallCostEur.toLocaleString('fr-FR')} € évitables`}
+                  text={`Up to ${fmtUsd(ev.maxAvoidableRecallCostUsd)} avoidable`}
                   color="greenLight"
                 />
               </TagGroup>
@@ -169,21 +174,21 @@ export const EvidenceRankList: React.FC<EvidenceRankListProps> = ({
               <Box xcss={subPanelStyle}>
                 <Stack space="space.075">
                   <Text size="small" weight="semibold">
-                    Impact contrefactuel simulé
+                    Counterfactual Resolution Preview
                   </Text>
                   {clearedBranch && (
                     <Text size="small">
-                      • Si <Code>{clearedBranch.candidateLotCode}</Code> (conforme) :{' '}
-                      {clearedBranch.newlyClearedBottles.toLocaleString('fr-FR')} btl écartées
-                      du rappel ({clearedBranch.avoidedRecallCostEur.toLocaleString('fr-FR')} € sauvés).
+                      • If <Code>{clearedBranch.candidateLotCode}</Code> (clean):{' '}
+                      {clearedBranch.newlyClearedBottles.toLocaleString('en-US')} bottles cleared
+                      from recall ({fmtUsd(clearedBranch.avoidedRecallCostUsd)} saved).
                     </Text>
                   )}
                   {defectBranch && (
                     <Text size="small">
-                      • Si <Code>{defectBranch.candidateLotCode}</Code> (défectueux) :{' '}
-                      {defectBranch.newlyConfirmedBottles.toLocaleString('fr-FR')} btl confirmées
-                      immédiatement ({defectBranch.resolvedBottles.toLocaleString('fr-FR')} btl
-                      sortent de l’incertitude).
+                      • If <Code>{defectBranch.candidateLotCode}</Code> (defective):{' '}
+                      {defectBranch.newlyConfirmedBottles.toLocaleString('en-US')} bottles
+                      immediately confirmed contaminated ({defectBranch.resolvedBottles.toLocaleString('en-US')}{' '}
+                      btl removed from uncertainty).
                     </Text>
                   )}
                 </Stack>
@@ -196,7 +201,7 @@ export const EvidenceRankList: React.FC<EvidenceRankListProps> = ({
                       <Inline space="space.100" alignBlock="center">
                         <Icon glyph="people-group" label="" size="small" color="color.icon.discovery" />
                         <Text size="small" weight="semibold">
-                          Détenteur probable de la preuve
+                          Probable Proof Owner
                         </Text>
                       </Inline>
                       {ownerBadge && (
@@ -225,7 +230,7 @@ export const EvidenceRankList: React.FC<EvidenceRankListProps> = ({
 
                     {ev.owner.twgFallbackReason && (
                       <Text size="small" color="color.text.subtlest">
-                        Diagnostic Teamwork Graph : {ev.owner.twgFallbackReason}
+                        Teamwork Graph note: {ev.owner.twgFallbackReason}
                       </Text>
                     )}
                   </Stack>
@@ -235,9 +240,9 @@ export const EvidenceRankList: React.FC<EvidenceRankListProps> = ({
               <Inline space="space.100" alignBlock="center" shouldWrap>
                 {ev.verificationTask ? (
                   <Inline space="space.100" alignBlock="center">
-                    <Lozenge appearance="success">Vérification demandée</Lozenge>
+                    <Lozenge appearance="success">Verification Requested</Lozenge>
                     <Link href={ev.verificationTask.issueUrl} openNewTab>
-                      Ouvrir ticket {ev.verificationTask.issueKey}
+                      Open Jira Ticket {ev.verificationTask.issueKey}
                     </Link>
                   </Inline>
                 ) : (
@@ -246,7 +251,7 @@ export const EvidenceRankList: React.FC<EvidenceRankListProps> = ({
                     isLoading={isCreating}
                     onClick={() => onRequestProof(ev)}
                   >
-                    Demander cette preuve (Créer ticket Jira)
+                    Request This Proof (Create Jira Ticket)
                   </LoadingButton>
                 )}
 
@@ -256,7 +261,7 @@ export const EvidenceRankList: React.FC<EvidenceRankListProps> = ({
                     href={ev.confluencePageUrl}
                     target="_blank"
                   >
-                    Éditer le registre Confluence
+                    Edit Confluence Log
                   </LinkButton>
                 )}
               </Inline>

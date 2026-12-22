@@ -2,6 +2,7 @@ import { kvs } from '@forge/kvs';
 import {
   IncidentSummaryItem,
   IncidentTopology,
+  QualityDecisionRecord,
   ScopeMetrics,
   VerificationTaskRef,
 } from '../types/graph';
@@ -29,6 +30,11 @@ function buildSummaryFromTopology(
       .filter((n) => n.kind === 'FINISHED_PALLET')
       .reduce((sum, n) => sum + n.quantity, 0);
 
+  const latestDecision =
+    topology.decisions && topology.decisions.length > 0
+      ? topology.decisions[0].label
+      : existing?.latestDecisionLabel;
+
   return {
     incidentIssueKey: topology.incidentIssueKey,
     incidentTitle: topology.incidentTitle,
@@ -36,6 +42,7 @@ function buildSummaryFromTopology(
     productName: topology.productName,
     defectiveLotCode: topology.defectiveLotCode,
     confluenceSpaceName: topology.confluenceSpaceName,
+    isCustom: topology.isCustom,
     createdAt: topology.createdAt,
     updatedAt: topology.updatedAt,
     totalBottles,
@@ -43,6 +50,7 @@ function buildSummaryFromTopology(
     uncertainBottles: metrics?.uncertainBottles ?? existing?.uncertainBottles,
     confirmedBottles: metrics?.confirmedBottles ?? existing?.confirmedBottles,
     clearedBottles: metrics?.clearedBottles ?? existing?.clearedBottles,
+    latestDecisionLabel: latestDecision,
   };
 }
 
@@ -83,7 +91,7 @@ export async function getActiveIncidentTopology(): Promise<IncidentTopology | nu
 export async function saveIncidentTopology(
   topology: IncidentTopology,
   metrics?: ScopeMetrics
-): Promise<void> {
+): Promise<IncidentIndexRecord> {
   const normalizedIssueKey = topology.incidentIssueKey.trim().toUpperCase();
   const stamped: IncidentTopology = {
     ...topology,
@@ -103,16 +111,19 @@ export async function saveIncidentTopology(
     (item) => item.incidentIssueKey.toUpperCase() !== normalizedIssueKey
   );
 
-  await kvs.set<IncidentIndexRecord>(INDEX_KEY, {
+  const updatedIndex: IncidentIndexRecord = {
     activeIssueKey: normalizedIssueKey,
     incidents: [summary, ...others].slice(0, 50),
-  });
+  };
+
+  await kvs.set<IncidentIndexRecord>(INDEX_KEY, updatedIndex);
+  return updatedIndex;
 }
 
 export async function updateIncidentMetricsSnapshot(
   issueKey: string,
   metrics: ScopeMetrics
-): Promise<void> {
+): Promise<IncidentIndexRecord> {
   const normalizedIssueKey = issueKey.trim().toUpperCase();
   const index = await listIncidentSummaries();
   const updatedIncidents = index.incidents.map((item) => {
@@ -130,10 +141,13 @@ export async function updateIncidentMetricsSnapshot(
     };
   });
 
-  await kvs.set<IncidentIndexRecord>(INDEX_KEY, {
+  const nextIndex: IncidentIndexRecord = {
     activeIssueKey: index.activeIssueKey ?? normalizedIssueKey,
     incidents: updatedIncidents,
-  });
+  };
+
+  await kvs.set<IncidentIndexRecord>(INDEX_KEY, nextIndex);
+  return nextIndex;
 }
 
 export async function recordVerificationTask(
@@ -152,6 +166,67 @@ export async function recordVerificationTask(
       ...topology.verificationTasks,
       [taskRef.evidenceId]: taskRef,
     },
+  };
+
+  await saveIncidentTopology(updated);
+  return updated;
+}
+
+export async function recordQualityDecision(
+  issueKey: string,
+  decision: QualityDecisionRecord
+): Promise<IncidentTopology | null> {
+  const topology = await getIncidentTopology(issueKey);
+  if (!topology) {
+    return null;
+  }
+
+  const updated: IncidentTopology = {
+    ...topology,
+    updatedAt: new Date().toISOString(),
+    decisions: [decision, ...(topology.decisions ?? [])].slice(0, 20),
+  };
+
+  await saveIncidentTopology(updated);
+  return updated;
+}
+
+export async function updateTopologyEconomics(
+  issueKey: string,
+  params: { unitRecallCostUsd?: number; priorDefectProbability?: number }
+): Promise<IncidentTopology | null> {
+  const topology = await getIncidentTopology(issueKey);
+  if (!topology) {
+    return null;
+  }
+
+  const nextCost =
+    typeof params.unitRecallCostUsd === 'number' &&
+    Number.isFinite(params.unitRecallCostUsd) &&
+    params.unitRecallCostUsd > 0
+      ? Math.round(params.unitRecallCostUsd * 100) / 100
+      : topology.unitRecallCostUsd;
+
+  const nextProb =
+    typeof params.priorDefectProbability === 'number' &&
+    Number.isFinite(params.priorDefectProbability)
+      ? Math.min(0.95, Math.max(0.05, params.priorDefectProbability))
+      : undefined;
+
+  const updatedNodes =
+    nextProb !== undefined
+      ? topology.nodes.map((n) =>
+          n.kind === 'PRODUCTION_RUN'
+            ? { ...n, priorDefectProbability: nextProb }
+            : n
+        )
+      : topology.nodes;
+
+  const updated: IncidentTopology = {
+    ...topology,
+    unitRecallCostUsd: nextCost,
+    nodes: updatedNodes,
+    updatedAt: new Date().toISOString(),
   };
 
   await saveIncidentTopology(updated);

@@ -58,6 +58,10 @@ function renderStatus(status: LotStatus): React.ReactElement {
   return <Lozenge appearance="success">CLEARED</Lozenge>;
 }
 
+function fmtUsd(amount: number): string {
+  return `$${amount.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
+}
+
 export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({ investigation }) => {
   const { rankedEvidence, defectiveLotCode, clearedLotCodes } = investigation;
   const defaultCleared = clearedLotCodes[0] ?? 'B16';
@@ -74,18 +78,18 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({ investigation 
     return (
       <SectionMessage
         appearance="information"
-        title="Simulation contrefactuelle terminée"
+        title="Counterfactual simulation complete"
       >
         <Text>
-          Aucune preuve manquante ne subsiste sur cet incident : le graphe est déjà entièrement
-          résolu à partir des registres Confluence réels.
+          No missing proofs remain on this incident — the entire production DAG is resolved
+          from verified Confluence logs.
         </Text>
       </SectionMessage>
     );
   }
 
   const evidenceOptions: SelectOption[] = rankedEvidence.map((ev) => ({
-    label: `#${ev.rank} ${ev.nodeCode} (${ev.evidenceId}) — VOI ${ev.voiScore}`,
+    label: `#${ev.rank} ${ev.nodeCode} (${ev.evidenceId}) — VOI ${ev.voiScore.toLocaleString('en-US')}`,
     value: ev.evidenceId,
   }));
 
@@ -96,11 +100,11 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({ investigation 
 
   const lotOptions: SelectOption[] = [
     {
-      label: `${defaultCleared} — Lot bouchons conforme (scénario favorable)`,
+      label: `${defaultCleared} — Certified clean lot (favorable outcome)`,
       value: defaultCleared,
     },
     {
-      label: `${defectiveLotCode} — Lot bouchons défectueux (scénario contamination)`,
+      label: `${defectiveLotCode} — Defective supplier lot (contamination outcome)`,
       value: defectiveLotCode,
     },
   ];
@@ -118,8 +122,7 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({ investigation 
         evidenceId: effectiveEvidenceId,
         candidateLot: lotToTest,
       });
-      const result = raw as SimulationResult;
-      setSimulation(result);
+      setSimulation(raw as SimulationResult);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -129,10 +132,10 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({ investigation 
 
   const transitionHead = {
     cells: [
-      { key: 'code', content: 'Palette' },
+      { key: 'code', content: 'Pallet' },
       { key: 'qty', content: 'Volume' },
-      { key: 'before', content: 'Statut actuel' },
-      { key: 'after', content: 'Statut simulé' },
+      { key: 'before', content: 'Current Status' },
+      { key: 'after', content: 'Simulated Status' },
       { key: 'dest', content: 'Destination' },
     ],
   };
@@ -145,13 +148,13 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({ investigation 
         content: (
           <Inline space="space.075" alignBlock="center">
             <Text weight="semibold">{t.code}</Text>
-            {t.isMixedPallet && <Tag text="Mixte" color="purpleLight" />}
+            {t.isMixedPallet && <Tag text="Mixed" color="purpleLight" />}
           </Inline>
         ),
       },
       {
         key: t.quantity,
-        content: <Text>{t.quantity.toLocaleString('fr-FR')} btl</Text>,
+        content: <Text>{t.quantity.toLocaleString('en-US')} btl</Text>,
       },
       {
         key: t.previousStatus,
@@ -177,18 +180,18 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({ investigation 
       <Box xcss={panelStyle}>
         <Stack space="space.150">
           <Stack space="space.050">
-            <Heading size="small">Simulateur contrefactuel (What-If)</Heading>
+            <Heading size="small">Counterfactual What-If Simulator</Heading>
             <Text size="small" color="color.text.subtle">
-              Testez l’effet d’une réponse atelier (<Code>{defaultCleared}</Code> vs{' '}
-              <Code>{defectiveLotCode}</Code>) sur le périmètre et la palette mixte avant
-              toute modification des pages Confluence.
+              Preview how a shop-floor confirmation (<Code>{defaultCleared}</Code> vs.{' '}
+              <Code>{defectiveLotCode}</Code>) reshapes the recall scope and mixed pallets without
+              modifying any Confluence page or Jira ticket.
             </Text>
           </Stack>
 
           <Inline space="space.200" shouldWrap alignBlock="end">
             <Box xcss={xcss({ minWidth: '240px', flexGrow: 1 })}>
               <Stack space="space.050">
-                <Label labelFor="lotlens-sim-evidence">Preuve manquante à tester</Label>
+                <Label labelFor="lotlens-sim-evidence">Missing proof to simulate</Label>
                 <Select
                   inputId="lotlens-sim-evidence"
                   options={evidenceOptions}
@@ -204,7 +207,7 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({ investigation 
 
             <Box xcss={xcss({ minWidth: '240px', flexGrow: 1 })}>
               <Stack space="space.050">
-                <Label labelFor="lotlens-sim-lot">Hypothèse lot bouchons</Label>
+                <Label labelFor="lotlens-sim-lot">Hypothetical supplier lot</Label>
                 <Select
                   inputId="lotlens-sim-lot"
                   options={lotOptions}
@@ -225,28 +228,28 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({ investigation 
               isLoading={isSimulating}
               onClick={() => handleSimulate()}
             >
-              Lancer la simulation
+              Run Simulation
             </LoadingButton>
             <LoadingButton
               appearance="subtle"
               isLoading={isSimulating}
               onClick={() => handleSimulate(defaultCleared)}
             >
-              Tester rapidement {defaultCleared} (Conforme)
+              Quick Test: {defaultCleared} (Clean)
             </LoadingButton>
             <LoadingButton
               appearance="subtle"
               isLoading={isSimulating}
               onClick={() => handleSimulate(defectiveLotCode)}
             >
-              Tester rapidement {defectiveLotCode} (Défectueux)
+              Quick Test: {defectiveLotCode} (Defective)
             </LoadingButton>
           </Inline>
         </Stack>
       </Box>
 
       {errorMsg && (
-        <SectionMessage appearance="error" title="Erreur de simulation">
+        <SectionMessage appearance="error" title="Simulation error">
           <Text>{errorMsg}</Text>
         </SectionMessage>
       )}
@@ -255,7 +258,7 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({ investigation 
         <Stack space="space.150">
           <SectionMessage
             appearance={simulation.outcomeKind === 'CLEARED' ? 'success' : 'warning'}
-            title={`Simulation pure : si ${simulation.nodeCode} = ${simulation.candidateLotCode}`}
+            title={`Read-only simulation: if ${simulation.nodeCode} = ${simulation.candidateLotCode}`}
           >
             <Text>{simulation.summaryText}</Text>
           </SectionMessage>
@@ -264,13 +267,13 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({ investigation 
             <Box xcss={deltaCardStyle}>
               <Stack space="space.050">
                 <Text size="small" color="color.text.subtle">
-                  Incertitude résolue
+                  Uncertainty Resolved
                 </Text>
                 <Heading size="small">
-                  {simulation.resolvedBottles.toLocaleString('fr-FR')} btl
+                  {simulation.resolvedBottles.toLocaleString('en-US')} btl
                 </Heading>
                 <Text size="small" color="color.text.subtlest">
-                  Reste incertain : {simulation.simulatedMetrics.uncertainBottles.toLocaleString('fr-FR')} btl
+                  Remaining uncertain: {simulation.simulatedMetrics.uncertainBottles.toLocaleString('en-US')} btl
                 </Text>
               </Stack>
             </Box>
@@ -278,13 +281,13 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({ investigation 
             <Box xcss={deltaCardStyle}>
               <Stack space="space.050">
                 <Text size="small" color="color.text.subtle">
-                  Δ Écartées du rappel
+                  Δ Cleared from Recall
                 </Text>
                 <Heading size="small">
-                  +{simulation.deltaClearedBottles.toLocaleString('fr-FR')} btl
+                  +{simulation.deltaClearedBottles.toLocaleString('en-US')} btl
                 </Heading>
                 <Text size="small" color="color.text.subtlest">
-                  Économie : {simulation.avoidedRecallCostDeltaEur.toLocaleString('fr-FR')} €
+                  Recall savings: {fmtUsd(simulation.avoidedRecallCostDeltaUsd)}
                 </Text>
               </Stack>
             </Box>
@@ -292,13 +295,13 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({ investigation 
             <Box xcss={deltaCardStyle}>
               <Stack space="space.050">
                 <Text size="small" color="color.text.subtle">
-                  Δ Confirmées contaminées
+                  Δ Confirmed Contaminated
                 </Text>
                 <Heading size="small">
-                  +{simulation.deltaConfirmedBottles.toLocaleString('fr-FR')} btl
+                  +{simulation.deltaConfirmedBottles.toLocaleString('en-US')} btl
                 </Heading>
                 <Text size="small" color="color.text.subtlest">
-                  Total confirmé : {simulation.simulatedMetrics.confirmedBottles.toLocaleString('fr-FR')} btl
+                  Total confirmed: {simulation.simulatedMetrics.confirmedBottles.toLocaleString('en-US')} btl
                 </Text>
               </Stack>
             </Box>
@@ -307,24 +310,27 @@ export const WhatIfSimulator: React.FC<WhatIfSimulatorProps> = ({ investigation 
           <Box xcss={panelStyle}>
             <Stack space="space.100">
               <Text weight="semibold" size="small">
-                Transitions de palettes dans ce scénario
+                Simulated Pallet Transitions
               </Text>
-              <DynamicTable
-                head={transitionHead}
-                rows={transitionRows}
-                emptyView={<Text>Aucune palette ne change de statut dans cette hypothèse.</Text>}
-              />
+              {transitionRows.length > 0 ? (
+                <DynamicTable head={transitionHead} rows={transitionRows} />
+              ) : (
+                <Text color="color.text.subtle">
+                  No pallets change status under this hypothesis.
+                </Text>
+              )}
             </Stack>
           </Box>
 
           {simulation.nextRankedEvidence.length > 0 && (
             <Box xcss={deltaCardStyle}>
               <Text size="small">
-                Prochaine preuve prioritaire après ce scénario :{' '}
+                Dynamic next priority after this outcome:{' '}
                 <Code>{simulation.nextRankedEvidence[0].evidenceId}</Code> (
-                {simulation.nextRankedEvidence[0].nodeCode}, nouveau score VOI ={' '}
-                {simulation.nextRankedEvidence[0].voiScore}, résout en moyenne{' '}
-                {simulation.nextRankedEvidence[0].expectedResolvedBottles.toLocaleString('fr-FR')} btl).
+                {simulation.nextRankedEvidence[0].nodeCode}, updated VOI ={' '}
+                {simulation.nextRankedEvidence[0].voiScore.toLocaleString('en-US')}, expected{' '}
+                {simulation.nextRankedEvidence[0].expectedResolvedBottles.toLocaleString('en-US')} btl
+                resolved).
               </Text>
             </Box>
           )}

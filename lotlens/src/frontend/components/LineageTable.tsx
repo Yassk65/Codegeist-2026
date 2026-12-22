@@ -15,18 +15,22 @@ import {
   xcss,
 } from '@forge/react';
 import {
+  GraphEdge,
   LotStatus,
   NodeEvaluation,
   UrgencyLevel,
 } from '../../types/graph';
+import { LineageGraphView } from './LineageGraphView';
 
 interface LineageTableProps {
+  rawLotEvaluations: NodeEvaluation[];
   palletEvaluations: NodeEvaluation[];
   runEvaluations: NodeEvaluation[];
+  edges: GraphEdge[];
 }
 
 type StatusFilter = 'ALL' | LotStatus;
-type ViewMode = 'PALLETS' | 'RUNS';
+type ViewMode = 'DAG' | 'PALLETS' | 'RUNS';
 
 const tableOuterStyle = xcss({
   backgroundColor: 'elevation.surface',
@@ -74,10 +78,12 @@ function urgencyLozenge(level?: UrgencyLevel): React.ReactElement {
 }
 
 export const LineageTable: React.FC<LineageTableProps> = ({
+  rawLotEvaluations,
   palletEvaluations,
   runEvaluations,
+  edges,
 }) => {
-  const [viewMode, setViewMode] = useState<ViewMode>('PALLETS');
+  const [viewMode, setViewMode] = useState<ViewMode>('DAG');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
 
   const filteredPallets =
@@ -92,12 +98,12 @@ export const LineageTable: React.FC<LineageTableProps> = ({
 
   const palletHead = {
     cells: [
-      { key: 'code', content: 'Palette', isSortable: true },
-      { key: 'status', content: 'Statut', isSortable: true },
+      { key: 'code', content: 'Pallet', isSortable: true },
+      { key: 'status', content: 'Status', isSortable: true },
       { key: 'qty', content: 'Volume', isSortable: true },
-      { key: 'urgency', content: 'Urgence & Expédition' },
-      { key: 'sources', content: 'Lots sources' },
-      { key: 'reason', content: 'Justification traçabilité' },
+      { key: 'urgency', content: 'Urgency & Dispatch' },
+      { key: 'sources', content: 'Upstream Runs' },
+      { key: 'reason', content: 'Traceability Rationale' },
     ],
   };
 
@@ -107,12 +113,10 @@ export const LineageTable: React.FC<LineageTableProps> = ({
       {
         key: ev.node.code,
         content: (
-          <Stack space="space.050">
-            <Inline space="space.075" alignBlock="center">
-              <Text weight="semibold">{ev.node.code}</Text>
-              {ev.node.isMixedPallet && <Tag text="Mixte" color="purpleLight" />}
-            </Inline>
-          </Stack>
+          <Inline space="space.075" alignBlock="center">
+            <Text weight="semibold">{ev.node.code}</Text>
+            {ev.node.isMixedPallet && <Tag text="Mixed" color="purpleLight" />}
+          </Inline>
         ),
       },
       {
@@ -121,7 +125,7 @@ export const LineageTable: React.FC<LineageTableProps> = ({
       },
       {
         key: ev.node.quantity,
-        content: <Text>{ev.node.quantity.toLocaleString('fr-FR')} btl</Text>,
+        content: <Text>{ev.node.quantity.toLocaleString('en-US')} btl</Text>,
       },
       {
         key: ev.node.urgency ?? 'LOW',
@@ -129,7 +133,7 @@ export const LineageTable: React.FC<LineageTableProps> = ({
           <Stack space="space.050">
             {urgencyLozenge(ev.node.urgency)}
             <Text size="small" color="color.text.subtle">
-              {ev.node.destination ?? 'Entrepôt'}
+              {ev.node.destination ?? 'Warehouse'}
             </Text>
           </Stack>
         ),
@@ -157,12 +161,12 @@ export const LineageTable: React.FC<LineageTableProps> = ({
 
   const runHead = {
     cells: [
-      { key: 'code', content: 'Lot embouteillage', isSortable: true },
-      { key: 'status', content: 'Statut', isSortable: true },
-      { key: 'capLot', content: 'Champ Lot bouchons' },
+      { key: 'code', content: 'Production Run', isSortable: true },
+      { key: 'status', content: 'Status', isSortable: true },
+      { key: 'capLot', content: 'Parsed Lot Value' },
       { key: 'qty', content: 'Volume', isSortable: true },
-      { key: 'palettes', content: 'Palettes aval' },
-      { key: 'confluence', content: 'Registre Confluence' },
+      { key: 'palettes', content: 'Downstream Pallets' },
+      { key: 'confluence', content: 'Confluence Production Log' },
     ],
   };
 
@@ -191,12 +195,12 @@ export const LineageTable: React.FC<LineageTableProps> = ({
           content: ev.resolvedLotCode ? (
             <Code>{ev.resolvedLotCode}</Code>
           ) : (
-            <Lozenge appearance="moved">[MANQUANT]</Lozenge>
+            <Lozenge appearance="moved">[MISSING]</Lozenge>
           ),
         },
         {
           key: ev.node.quantity,
-          content: <Text>{ev.node.quantity.toLocaleString('fr-FR')} btl</Text>,
+          content: <Text>{ev.node.quantity.toLocaleString('en-US')} btl</Text>,
         },
         {
           key: ev.downstreamIds.join(','),
@@ -213,7 +217,7 @@ export const LineageTable: React.FC<LineageTableProps> = ({
           content: pageUrl ? (
             <Stack space="space.050">
               <Link href={pageUrl} openNewTab>
-                Ouvrir registre (v{ev.record?.versionNumber ?? 1})
+                Open Confluence Log (v{ev.record?.versionNumber ?? 1})
               </Link>
               {ev.record?.operatorMention && (
                 <Text size="small" color="color.text.subtlest">
@@ -223,7 +227,7 @@ export const LineageTable: React.FC<LineageTableProps> = ({
             </Stack>
           ) : (
             <Text size="small" color="color.text.subtlest">
-              Non lié
+              Not linked
             </Text>
           ),
         },
@@ -234,76 +238,92 @@ export const LineageTable: React.FC<LineageTableProps> = ({
   return (
     <Stack space="space.150">
       <Inline spread="space-between" alignBlock="center" shouldWrap>
-        <Heading size="small">Graphe de lignage : Lots & Palettes</Heading>
+        <Heading size="small">Production Lineage Graph &amp; Records</Heading>
 
         <Inline space="space.150" shouldWrap alignBlock="center">
-          <ButtonGroup label="Type de vue">
+          <ButtonGroup label="Lineage view mode">
+            <Button
+              appearance={viewMode === 'DAG' ? 'primary' : 'subtle'}
+              spacing="compact"
+              onClick={() => setViewMode('DAG')}
+            >
+              Visual DAG Flow
+            </Button>
             <Button
               appearance={viewMode === 'PALLETS' ? 'primary' : 'subtle'}
               spacing="compact"
               onClick={() => setViewMode('PALLETS')}
             >
-              Palettes ({palletEvaluations.length})
+              Pallets ({palletEvaluations.length})
             </Button>
             <Button
               appearance={viewMode === 'RUNS' ? 'primary' : 'subtle'}
               spacing="compact"
               onClick={() => setViewMode('RUNS')}
             >
-              Registres Confluence ({runEvaluations.length})
+              Confluence Logs ({runEvaluations.length})
             </Button>
           </ButtonGroup>
 
-          <ButtonGroup label="Filtre statut">
-            {(['ALL', 'CONFIRMED', 'UNCERTAIN', 'CLEARED'] as StatusFilter[]).map((status) => (
-              <Button
-                key={status}
-                appearance={statusFilter === status ? 'primary' : 'subtle'}
-                spacing="compact"
-                onClick={() => setStatusFilter(status)}
-              >
-                {status === 'ALL'
-                  ? 'Tous'
-                  : status === 'CONFIRMED'
-                    ? 'Confirmés'
-                    : status === 'UNCERTAIN'
-                      ? 'Incertains'
-                      : 'Écartés'}
-              </Button>
-            ))}
-          </ButtonGroup>
+          {viewMode !== 'DAG' && (
+            <ButtonGroup label="Status filter">
+              {(['ALL', 'CONFIRMED', 'UNCERTAIN', 'CLEARED'] as StatusFilter[]).map((status) => (
+                <Button
+                  key={status}
+                  appearance={statusFilter === status ? 'primary' : 'subtle'}
+                  spacing="compact"
+                  onClick={() => setStatusFilter(status)}
+                >
+                  {status === 'ALL'
+                    ? 'All'
+                    : status === 'CONFIRMED'
+                      ? 'Confirmed'
+                      : status === 'UNCERTAIN'
+                        ? 'Uncertain'
+                        : 'Cleared'}
+                </Button>
+              ))}
+            </ButtonGroup>
+          )}
         </Inline>
       </Inline>
 
-      <Box xcss={tableOuterStyle}>
-        {viewMode === 'PALLETS' ? (
-          <DynamicTable
-            head={palletHead}
-            rows={palletRows}
-            emptyView={
+      {viewMode === 'DAG' ? (
+        <LineageGraphView
+          rawLotEvaluations={rawLotEvaluations}
+          runEvaluations={runEvaluations}
+          palletEvaluations={palletEvaluations}
+          edges={edges}
+        />
+      ) : (
+        <Box xcss={tableOuterStyle}>
+          {viewMode === 'PALLETS' ? (
+            palletRows.length > 0 ? (
+              <DynamicTable head={palletHead} rows={palletRows} />
+            ) : (
               <Stack space="space.100" alignInline="center">
-                <Text>Aucune palette ne correspond au filtre sélectionné.</Text>
-                <Button appearance="subtle" onClick={() => setStatusFilter('ALL')}>
-                  Réinitialiser le filtre
-                </Button>
+                <Text>No pallets match the selected status filter.</Text>
+                {statusFilter !== 'ALL' && (
+                  <Button appearance="subtle" onClick={() => setStatusFilter('ALL')}>
+                    Reset status filter
+                  </Button>
+                )}
               </Stack>
-            }
-          />
-        ) : (
-          <DynamicTable
-            head={runHead}
-            rows={runRows}
-            emptyView={
-              <Stack space="space.100" alignInline="center">
-                <Text>Aucun registre Confluence ne correspond au filtre sélectionné.</Text>
+            )
+          ) : runRows.length > 0 ? (
+            <DynamicTable head={runHead} rows={runRows} />
+          ) : (
+            <Stack space="space.100" alignInline="center">
+              <Text>No Confluence production logs match the selected status filter.</Text>
+              {statusFilter !== 'ALL' && (
                 <Button appearance="subtle" onClick={() => setStatusFilter('ALL')}>
-                  Réinitialiser le filtre
+                  Reset status filter
                 </Button>
-              </Stack>
-            }
-          />
-        )}
-      </Box>
+              )}
+            </Stack>
+          )}
+        </Box>
+      )}
     </Stack>
   );
 };

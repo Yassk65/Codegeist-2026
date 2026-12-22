@@ -1,0 +1,310 @@
+import React, { useState } from 'react';
+import { invoke, showFlag } from '@forge/bridge';
+import {
+  Box,
+  Checkbox,
+  Heading,
+  Inline,
+  Label,
+  LoadingButton,
+  Lozenge,
+  SectionMessage,
+  Select,
+  Stack,
+  Text,
+  TextArea,
+  Textfield,
+  xcss,
+} from '@forge/react';
+import {
+  IncidentSummaryItem,
+  InvestigationResult,
+  QualityDecisionRecord,
+  QualityDecisionType,
+} from '../../types/graph';
+
+interface DecisionSignOffProps {
+  investigation: InvestigationResult;
+  onInvestigationUpdated: (
+    investigation: InvestigationResult,
+    incidents?: IncidentSummaryItem[]
+  ) => void;
+}
+
+interface DecisionOption {
+  label: string;
+  value: QualityDecisionType;
+}
+
+const cardStyle = xcss({
+  backgroundColor: 'elevation.surface.raised',
+  borderColor: 'color.border',
+  borderStyle: 'solid',
+  borderWidth: 'border.width',
+  borderRadius: 'radius.xlarge',
+  padding: 'space.200',
+});
+
+const historyItemStyle = xcss({
+  backgroundColor: 'elevation.surface.sunken',
+  borderRadius: 'radius.large',
+  padding: 'space.150',
+});
+
+const DECISION_OPTIONS: DecisionOption[] = [
+  {
+    label: 'Hold for Verification — Await Missing Confluence Proofs',
+    value: 'HOLD_FOR_VERIFICATION',
+  },
+  {
+    label: 'Targeted Recall Approved — Isolate CONFIRMED & Release CLEARED Pallets',
+    value: 'TARGETED_RECALL_APPROVED',
+  },
+  {
+    label: 'Full Containment Hold — Freeze Confirmed + Uncertain Scope',
+    value: 'FULL_CONTAINMENT_HOLD',
+  },
+];
+
+function decisionLozengeAppearance(
+  type: QualityDecisionType
+): 'success' | 'moved' | 'removed' {
+  if (type === 'TARGETED_RECALL_APPROVED') {
+    return 'success';
+  }
+  if (type === 'FULL_CONTAINMENT_HOLD') {
+    return 'removed';
+  }
+  return 'moved';
+}
+
+function fmtUsd(amount: number): string {
+  return `$${amount.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
+}
+
+export const DecisionSignOff: React.FC<DecisionSignOffProps> = ({
+  investigation,
+  onInvestigationUpdated,
+}) => {
+  const defaultDecision: QualityDecisionType =
+    investigation.metrics.missingEvidenceCount === 0
+      ? 'TARGETED_RECALL_APPROVED'
+      : 'HOLD_FOR_VERIFICATION';
+
+  const [selectedDecision, setSelectedDecision] = useState<QualityDecisionType>(defaultDecision);
+  const [rationale, setRationale] = useState<string>('');
+  const [postComment, setPostComment] = useState<boolean>(true);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const [unitCostInput, setUnitCostInput] = useState<string>(
+    String(investigation.unitRecallCostUsd)
+  );
+  const [isUpdatingCost, setIsUpdatingCost] = useState(false);
+
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const handleRecordDecision = async () => {
+    setIsSubmitting(true);
+    setErrorMsg(null);
+    setFeedback(null);
+    try {
+      const res = (await invoke<{
+        decisionRecord: QualityDecisionRecord;
+        investigation: InvestigationResult;
+        incidents: IncidentSummaryItem[];
+      }>('recordQualityDecision', {
+        issueKey: investigation.incidentIssueKey,
+        decision: selectedDecision,
+        rationale,
+        postJiraComment: postComment,
+      })) as {
+        decisionRecord: QualityDecisionRecord;
+        investigation: InvestigationResult;
+        incidents: IncidentSummaryItem[];
+      };
+
+      onInvestigationUpdated(res.investigation, res.incidents);
+      setRationale('');
+      const msg = res.decisionRecord.jiraCommentId
+        ? `Signed off "${res.decisionRecord.label}" and posted the structured audit summary comment to ${investigation.incidentIssueKey}.`
+        : `Signed off "${res.decisionRecord.label}" and stored in Forge Storage.`;
+      setFeedback(msg);
+      showFlag({
+        id: `lotlens-decision-${Date.now()}`,
+        title: 'Quality decision recorded',
+        description: res.decisionRecord.label,
+        type: 'success',
+        isAutoDismiss: true,
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleUpdateEconomics = async () => {
+    const parsed = Number.parseFloat(unitCostInput);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      setErrorMsg('Please enter a valid positive unit recall cost in USD (e.g., 1.25).');
+      return;
+    }
+    setIsUpdatingCost(true);
+    setErrorMsg(null);
+    setFeedback(null);
+    try {
+      const res = (await invoke<{
+        investigation: InvestigationResult;
+        incidents: IncidentSummaryItem[];
+      }>('updateEconomics', {
+        issueKey: investigation.incidentIssueKey,
+        unitRecallCostUsd: parsed,
+      })) as {
+        investigation: InvestigationResult;
+        incidents: IncidentSummaryItem[];
+      };
+      onInvestigationUpdated(res.investigation, res.incidents);
+      setFeedback(`Updated unit recall cost to ${fmtUsd(parsed)} / bottle and recalculated exposure.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsUpdatingCost(false);
+    }
+  };
+
+  return (
+    <Stack space="space.200">
+      {feedback && (
+        <SectionMessage appearance="success" title="Saved">
+          <Text>{feedback}</Text>
+        </SectionMessage>
+      )}
+      {errorMsg && (
+        <SectionMessage appearance="error" title="Action failed">
+          <Text>{errorMsg}</Text>
+        </SectionMessage>
+      )}
+
+      <Box xcss={cardStyle}>
+        <Stack space="space.150">
+          <Stack space="space.050">
+            <Heading size="small">Human-in-the-Loop Quality Sign-Off</Heading>
+            <Text size="small" color="color.text.subtle">
+              LotLens never triggers product recalls automatically. Record an explicit Quality
+              Manager sign-off and publish an auditable traceability summary directly onto Jira{' '}
+              {investigation.incidentIssueKey}.
+            </Text>
+          </Stack>
+
+          <Stack space="space.050">
+            <Label labelFor="lotlens-decision-select">Quality Decision</Label>
+            <Select
+              inputId="lotlens-decision-select"
+              options={DECISION_OPTIONS}
+              value={DECISION_OPTIONS.find((o) => o.value === selectedDecision)}
+              onChange={(opt: DecisionOption | null) => {
+                if (opt?.value) {
+                  setSelectedDecision(opt.value);
+                }
+              }}
+            />
+          </Stack>
+
+          <Stack space="space.050">
+            <Label labelFor="lotlens-decision-rationale">
+              Quality Manager Rationale (included in Jira audit comment)
+            </Label>
+            <TextArea
+              id="lotlens-decision-rationale"
+              placeholder="e.g., Verified Line 1 shift logs in Confluence; isolating PAL-01 and releasing cleared stock to cold chain."
+              value={rationale}
+              onChange={(e) => setRationale(e.target.value)}
+            />
+          </Stack>
+
+          <Checkbox
+            label={`Post structured ADF Audit Report comment on Jira issue ${investigation.incidentIssueKey}`}
+            isChecked={postComment}
+            onChange={(e) => setPostComment(Boolean(e.target.checked))}
+          />
+
+          <Inline space="space.100">
+            <LoadingButton
+              appearance="primary"
+              isLoading={isSubmitting}
+              onClick={handleRecordDecision}
+            >
+              Record Quality Sign-Off
+            </LoadingButton>
+          </Inline>
+        </Stack>
+      </Box>
+
+      <Box xcss={cardStyle}>
+        <Stack space="space.150">
+          <Stack space="space.050">
+            <Heading size="small">Recall Cost Parameters</Heading>
+            <Text size="small" color="color.text.subtle">
+              Adjust unit recall cost (logistics + destruction + retail chargeback per bottle)
+              to recalculate financial exposure and savings live.
+            </Text>
+          </Stack>
+
+          <Inline space="space.150" alignBlock="end" shouldWrap>
+            <Box xcss={xcss({ maxWidth: '220px' })}>
+              <Stack space="space.050">
+                <Label labelFor="lotlens-unit-cost">Unit Recall Cost (USD / bottle)</Label>
+                <Textfield
+                  id="lotlens-unit-cost"
+                  value={unitCostInput}
+                  onChange={(e) => setUnitCostInput(e.target.value)}
+                />
+              </Stack>
+            </Box>
+            <LoadingButton
+              appearance="default"
+              isLoading={isUpdatingCost}
+              onClick={handleUpdateEconomics}
+            >
+              Recalculate Exposure
+            </LoadingButton>
+          </Inline>
+        </Stack>
+      </Box>
+
+      {investigation.decisions.length > 0 && (
+        <Box xcss={cardStyle}>
+          <Stack space="space.150">
+            <Heading size="small">
+              Signed Decision Audit Trail ({investigation.decisions.length})
+            </Heading>
+            {investigation.decisions.map((dec) => (
+              <Box key={dec.id} xcss={historyItemStyle}>
+                <Stack space="space.075">
+                  <Inline spread="space-between" alignBlock="center" shouldWrap>
+                    <Lozenge appearance={decisionLozengeAppearance(dec.decision)} isBold>
+                      {dec.label}
+                    </Lozenge>
+                    <Text size="small" color="color.text.subtlest">
+                      {dec.decidedByName} · {dec.decidedAt.slice(0, 16).replace('T', ' ')} UTC
+                    </Text>
+                  </Inline>
+                  {dec.rationale && <Text size="small">{dec.rationale}</Text>}
+                  <Text size="small" color="color.text.subtle">
+                    Snapshot: {dec.metricsSnapshot.confirmedBottles.toLocaleString('en-US')} confirmed (
+                    {fmtUsd(dec.metricsSnapshot.confirmedRecallCostUsd)}) ·{' '}
+                    {dec.metricsSnapshot.uncertainBottles.toLocaleString('en-US')} uncertain ·{' '}
+                    {dec.metricsSnapshot.clearedBottles.toLocaleString('en-US')} cleared (
+                    {fmtUsd(dec.metricsSnapshot.alreadySavedCostUsd)} saved)
+                    {dec.jiraCommentId ? ' · Posted to Jira' : ''}
+                  </Text>
+                </Stack>
+              </Box>
+            ))}
+          </Stack>
+        </Box>
+      )}
+    </Stack>
+  );
+};

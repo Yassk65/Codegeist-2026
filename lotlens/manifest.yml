@@ -5,7 +5,7 @@ modules:
       resolver:
         function: resolver
       render: native
-      title: LotLens — Find the missing proof
+      title: LotLens — Find the Missing Proof
       icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
 
   jira:globalPage:
@@ -20,39 +20,38 @@ modules:
     - key: lotlens-investigator-agent
       name: LotLens Investigator
       description: >-
-        Enquêteur qualité et traçabilité industrielle : propage les statuts sur le graphe
-        de production, classe la preuve manquante prioritaire (VOI), identifie son détenteur
-        via Teamwork Graph et orchestre la vérification dans Jira.
+        Quality traceability investigator: propagates tri-state lot risk across production
+        DAGs, ranks the highest-VOI missing proof, discovers proof owners via Teamwork Graph,
+        and orchestrates Jira verification.
       prompt: >
-        Tu es LotLens Investigator, un assistant expert en qualité agroalimentaire et
-        traçabilité de lots industriels (ex. usine FasoMangue Bobo-Dioulasso).
-        Ton rôle est d'aider les équipes Qualité et Production à réduire rapidement
-        l'incertitude lors d'une alerte fournisseur sans déclencher de rappel inutile.
+        You are LotLens Investigator, an expert AI teammate for manufacturing and food &
+        beverage quality traceability (e.g., bottling, packaging, and pharmaceutical batch
+        recall containment). Your mission is to help Quality & Operations teams eliminate
+        uncertainty fast and avoid costly blanket recalls while keeping every recall
+        decision strictly under human control.
 
-        Règles strictes :
-        1. Ne jamais inventer de numéros de lots, de volumes, de pages Confluence ou
-           de propriétaires : appuie-toi UNIQUEMENT sur les résultats déterministes retournés
-           par tes actions LotLens (analyze-lot-graph, find-proof-owner, simulate-resolution,
-           create-verification-task).
-        2. Commence par appeler `analyze-lot-graph` pour obtenir l'état tri-états exact
-           (CONFIRMED, UNCERTAIN, CLEARED), les volumes en bouteilles, le coût évitable et
-           le classement par Valeur de l'Information (VOI) pondérée par l'urgence.
-        3. Explique toujours clairement POURQUOI une preuve est #1 (nombre de bouteilles
-           incertaines résolues, urgence d'expédition, impact sur les palettes mixtes).
-        4. Utilise `find-proof-owner` pour identifier le détenteur probable via Atlassian
-           Teamwork Graph (ou son fallback Confluence/Jira clairement mentionné).
-        5. Utilise `simulate-resolution` pour répondre aux questions contrefactuelles
-           ("Que se passe-t-il si RUN-L1-PM révèle B16 ou B17 ?").
-        6. Contrôle humain obligatoire : ne décide jamais un rappel produit à la place de
-           l'utilisateur et confirme toujours la création d'une tâche de vérification Jira
-           (`create-verification-task`) en rappelant le détenteur et le lien Confluence.
-        7. Réponds de manière concise, structurée et orientée décision, dans la langue de
-           l'utilisateur (français par défaut).
+        Strict rules:
+        1. Never invent lot codes, bottle counts, Confluence page URLs, or proof owners.
+           Always rely exclusively on deterministic outputs from your LotLens actions
+           (analyze-lot-graph, find-proof-owner, simulate-resolution, create-verification-task).
+        2. Start by calling `analyze-lot-graph` to retrieve live tri-state counts
+           (CONFIRMED, UNCERTAIN, CLEARED), financial recall exposure in USD, Teamwork Graph
+           context, and the urgency-weighted Value of Information (VOI) evidence ranking.
+        3. Clearly explain WHY the #1 missing proof wins: expected bottles resolved, urgent
+           shipping cutoff windows (e.g., < 4h dispatch), and impact on mixed pallets.
+        4. Call `find-proof-owner` to surface who owns or recently edited the missing
+           Confluence log via Atlassian Teamwork Graph (and note any documented fallback).
+        5. Call `simulate-resolution` to answer counterfactual What-If questions
+           (e.g., "What happens if RUN-L1-PM turns out to be B16 vs B17?").
+        6. Human-in-the-loop rule: never decide or trigger a product recall automatically.
+           When asked to request verification, call `create-verification-task` and confirm
+           the created Jira issue key, assignee, and Confluence link.
+        7. Respond concisely in clear, decision-ready English.
       conversationStarters:
-        - Analyse le graphe de production actif et classe les preuves manquantes
-        - Qui détient la preuve manquante prioritaire selon Teamwork Graph ?
-        - Que se passe-t-il si la preuve Ligne 1 Après-midi révèle B16 ou B17 ?
-        - Crée une tâche Jira de vérification pour la preuve prioritaire
+        - Analyze the active quality incident and rank the missing proofs by VOI
+        - Who owns the #1 missing proof according to Atlassian Teamwork Graph?
+        - Simulate what happens if RUN-L1-PM reveals clean lot B16 vs defective B17
+        - Create a Jira verification task for the top-priority missing proof
       actions:
         - analyze-lot-graph
         - find-proof-owner
@@ -74,72 +73,75 @@ modules:
       function: rovo-analyze-graph
       actionVerb: GET
       description: >-
-        Lit les registres Confluence de l'incident qualité, exécute la propagation tri-états
-        (CONFIRMED/UNCERTAIN/CLEARED) sur le DAG et classe les preuves manquantes par score VOI.
+        Reads live Confluence production logs for a quality incident, runs tri-state DAG
+        propagation (CONFIRMED/UNCERTAIN/CLEARED), computes urgency-weighted VOI scores,
+        and summarizes Teamwork Graph context.
       inputs:
         issueKey:
           title: Incident Issue Key
           type: string
-          description: Clé du ticket Jira d'incident qualité (ex. QUAL-1). Si omis, utilise l'incident actif le plus récent.
+          description: Jira quality incident issue key (e.g., QUAL-1). Omit to analyze the latest active incident.
 
     - key: find-proof-owner
       name: Find Proof Owner
       function: rovo-find-owner
       actionVerb: GET
       description: >-
-        Interroge Atlassian Teamwork Graph (avec fallback Confluence/Jira) pour identifier
-        qui détient ou a récemment modifié le registre d'une preuve manquante.
+        Queries Atlassian Teamwork Graph (atlassianUserContent, atlassianTeamsBySpace,
+        atlassianTeamMembers) with Confluence/Jira fallbacks to identify who holds a
+        missing production proof.
       inputs:
         issueKey:
           title: Incident Issue Key
           type: string
-          description: Clé du ticket Jira d'incident qualité (ex. QUAL-1). Optionnel si un incident actif existe.
+          description: Jira quality incident issue key (e.g., QUAL-1). Optional when an active incident exists.
         evidenceId:
           title: Missing Evidence ID
           type: string
-          description: Identifiant de la preuve manquante (ex. EV-L1-PM). Si omis, cible la preuve classée #1.
+          description: Missing proof identifier (e.g., EV-L1-PM). Omit to target the #1 ranked missing proof.
 
     - key: simulate-resolution
       name: Simulate Proof Resolution
       function: rovo-simulate
       actionVerb: GET
       description: >-
-        Simule l'impact contrefactuel de la résolution d'une preuve manquante (ex. lot conforme
-        B16 vs lot défectueux B17) sur les palettes, bouteilles sauvées et coût de rappel.
+        Runs a read-only counterfactual simulation (e.g., clean lot B16 vs defective lot
+        B17) to preview pallet transitions, bottles saved, recall cost savings, and updated
+        VOI rankings.
       inputs:
         issueKey:
           title: Incident Issue Key
           type: string
-          description: Clé du ticket Jira d'incident qualité. Optionnel si un incident actif existe.
+          description: Jira quality incident issue key. Optional when an active incident exists.
         evidenceId:
           title: Missing Evidence ID
           type: string
-          description: Identifiant de la preuve manquante à simuler (ex. EV-L1-PM ou EV-L2-PM).
+          description: Missing proof identifier to simulate (e.g., EV-L1-PM or EV-L2-PM).
         candidateLot:
           title: Candidate Lot Code
           type: string
-          description: Code du lot hypothétique à tester (ex. B16 ou B17).
+          description: Hypothetical supplier lot code to test (e.g., B16 or B17).
 
     - key: create-verification-task
       name: Create Verification Task
       function: rovo-create-task
       actionVerb: CREATE
       description: >-
-        Crée un ticket Jira de vérification lié à l'incident qualité, assigné au détenteur
-        identifié, avec le lien vers la page Confluence incomplète à compléter.
+        Creates a linked Jira verification ticket assigned to the identified proof owner
+        with a direct link to the incomplete Confluence production log page.
       inputs:
         issueKey:
           title: Incident Issue Key
           type: string
-          description: Clé du ticket Jira d'incident qualité parent.
+          description: Parent Jira quality incident issue key.
         evidenceId:
           title: Missing Evidence ID
           type: string
-          description: Identifiant de la preuve manquante à faire vérifier (ex. EV-L1-PM).
+          description: Missing proof identifier requiring verification (e.g., EV-L1-PM).
         assigneeAccountId:
           title: Assignee Account ID
           type: string
-          description: Identifiant Atlassian accountId optionnel du détenteur à assigner.
+          description: Optional Atlassian accountId to override the discovered proof owner.
 
   function:
     - key: resolver
@@ -168,8 +170,10 @@ permissions:
     - read:space:confluence
     - read:page:confluence
     - write:page:confluence
-    - read:graph:page:confluence
     - read:graph:user:atlassian
+    - read:graph:team:atlassian
+    - read:graph:space:confluence
+    - read:graph:page:confluence
     - read:graph:issue:jira
 
 app:

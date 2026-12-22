@@ -1,10 +1,13 @@
 import { analyzeInvestigation } from '../engine/analyzer';
 import { simulateSingleResolution } from '../engine/voiRanker';
 import {
+  IncidentSummaryItem,
   IncidentTopology,
   InvestigationResult,
   OwnerInfo,
   ParsedConfluenceRecord,
+  QualityDecisionRecord,
+  QualityDecisionType,
   SimulationResult,
   VerificationTaskRef,
 } from '../types/graph';
@@ -12,15 +15,19 @@ import { fetchAllProductionRecords } from '../services/confluenceService';
 import {
   createVerificationTaskIssue,
   getCurrentJiraUser,
+  getDecisionLabel,
+  postQualityDecisionAuditComment,
 } from '../services/jiraService';
 import {
   getActiveIncidentTopology,
   getIncidentTopology,
+  recordQualityDecision,
   recordVerificationTask,
   updateIncidentMetricsSnapshot,
+  updateTopologyEconomics,
 } from '../services/storageService';
 import {
-  resolveOwnersForEvidenceList,
+  resolveOwnersAndTeamworkGraphContext,
   resolveProofOwner,
 } from '../services/teamworkGraphService';
 
@@ -87,15 +94,15 @@ async function resolveTargetTopology(issueKey?: string): Promise<IncidentTopolog
   }
   throw new Error(
     issueKey
-      ? `Aucune topologie LotLens trouvée pour le ticket ${issueKey}. Initialisez le scénario démo depuis le panneau Jira ou la page globale LotLens.`
-      : 'Aucun incident LotLens configuré sur cette instance. Initialisez le scénario démo (Bobo-Dioulasso — Lot B17) depuis Jira.'
+      ? `No LotLens topology found for issue ${issueKey}. Initialize the demo scenario or create a custom investigation from Jira.`
+      : 'No LotLens incident configured on this site yet. Initialize the 1-click demo scenario or build a custom investigation in Jira.'
   );
 }
 
 /**
- * Shared live investigation pipeline used by both the UI Kit resolvers and Rovo Agent actions.
- * Reads real Confluence pages, propagates tri-state statuses, ranks missing evidence by VOI,
- * resolves owners via Teamwork Graph (with documented fallbacks), and updates KVS snapshots.
+ * Shared live investigation pipeline used by UI Kit resolvers, Rovo Agent, and Atlassian MCP.
+ * Reads live Confluence logs, propagates tri-state statuses, ranks missing proofs by VOI,
+ * queries Atlassian Teamwork Graph across Confluence + Teams + Jira, and updates KVS snapshots.
  */
 export async function executeLiveInvestigation(params: {
   issueKey?: string;
@@ -105,6 +112,7 @@ export async function executeLiveInvestigation(params: {
   topology: IncidentTopology;
   investigation: InvestigationResult;
   recordsByNodeId: Record<string, ParsedConfluenceRecord>;
+  incidents: IncidentSummaryItem[];
   siteBaseUrl?: string;
 }> {
   let topology: IncidentTopology | null = null;
@@ -132,25 +140,34 @@ export async function executeLiveInvestigation(params: {
     recordReadErrors: errors,
   });
 
-  const ownersByEvidenceId = await resolveOwnersForEvidenceList({
-    topology,
-    rankedEvidence: preliminary.rankedEvidence,
-    recordsByNodeId,
-    cloudId: params.cloudId,
-  });
+  const { ownersByEvidenceId, teamworkGraphContext } =
+    await resolveOwnersAndTeamworkGraphContext({
+      topology,
+      rankedEvidence: preliminary.rankedEvidence,
+      recordsByNodeId,
+      cloudId: params.cloudId,
+    });
 
   const investigation = analyzeInvestigation({
     topology,
     parsedRecords: records,
     ownersByEvidenceId,
+    teamworkGraphContext,
     recordReadErrors: errors,
   });
 
-  await updateIncidentMetricsSnapshot(topology.incidentIssueKey, investigation.metrics).catch(
-    () => undefined
-  );
+  const updatedIndex = await updateIncidentMetricsSnapshot(
+    topology.incidentIssueKey,
+    investigation.metrics
+  ).catch(() => ({ incidents: [] as IncidentSummaryItem[] }));
 
-  return { topology, investigation, recordsByNodeId, siteBaseUrl };
+  return {
+    topology,
+    investigation,
+    recordsByNodeId,
+    incidents: updatedIndex.incidents,
+    siteBaseUrl,
+  };
 }
 
 /**
@@ -207,16 +224,16 @@ export async function executeCreateVerificationTask(params: {
   if (!targetEvidence) {
     throw new Error(
       params.evidenceId
-        ? `La preuve "${params.evidenceId}" n'est plus manquante ou est introuvable sur l'incident ${topology.incidentIssueKey}.`
-        : `Aucune preuve manquante restante sur l'incident ${topology.incidentIssueKey}.`
+        ? `Proof "${params.evidenceId}" is already resolved or not found on incident ${topology.incidentIssueKey}.`
+        : `No missing proofs remain on incident ${topology.incidentIssueKey}.`
     );
   }
 
   const owner: OwnerInfo = targetEvidence.owner ?? {
-    displayName: 'Responsable Qualité',
+    displayName: 'Quality Lead',
     source: 'RECORD_HINT',
     confidence: 'LOW',
-    rationale: 'Détenteur par défaut faute de signal graphique.',
+    rationale: 'Default owner because no graph signal was available.',
     signals: [],
     twgQueryExecuted: false,
   };
@@ -240,8 +257,102 @@ export async function executeCreateVerificationTask(params: {
 }
 
 /**
- * Rovo Action #1: analyze-lot-graph (GET)
- * Reads live Confluence logs, runs tri-state propagation & VOI ranking, returns structured verdict.
+ * Records an explicit human Quality Manager sign-off decision in Forge KVS and posts
+ * a permanent structured ADF Audit Report comment onto the parent Jira incident.
+ */
+export async function executeRecordQualityDecision(params: {
+  issueKey: string;
+  decision: QualityDecisionType;
+  rationale: string;
+  postJiraComment: boolean;
+  cloudId?: string;
+}): Promise<{
+  decisionRecord: QualityDecisionRecord;
+  investigation: InvestigationResult;
+  incidents: IncidentSummaryItem[];
+}> {
+  const [{ investigation }, currentUser] = await Promise.all([
+    executeLiveInvestigation({
+      issueKey: params.issueKey,
+      cloudId: params.cloudId,
+      strictIssueMatch: true,
+    }),
+    getCurrentJiraUser().catch(() => undefined),
+  ]);
+
+  const decisionRecord: QualityDecisionRecord = {
+    id: `DEC-${Date.now()}`,
+    decision: params.decision,
+    label: getDecisionLabel(params.decision),
+    rationale: params.rationale.trim(),
+    decidedByName: currentUser?.displayName ?? 'Quality Manager',
+    decidedByAccountId: currentUser?.accountId,
+    decidedAt: new Date().toISOString(),
+    metricsSnapshot: {
+      confirmedBottles: investigation.metrics.confirmedBottles,
+      uncertainBottles: investigation.metrics.uncertainBottles,
+      clearedBottles: investigation.metrics.clearedBottles,
+      confirmedRecallCostUsd: investigation.metrics.confirmedRecallCostUsd,
+      alreadySavedCostUsd: investigation.metrics.alreadySavedCostUsd,
+    },
+  };
+
+  if (params.postJiraComment) {
+    const commentId = await postQualityDecisionAuditComment({
+      issueKey: investigation.incidentIssueKey,
+      investigation,
+      decisionRecord,
+    });
+    decisionRecord.jiraCommentId = commentId;
+  }
+
+  await recordQualityDecision(investigation.incidentIssueKey, decisionRecord);
+
+  const refreshed = await executeLiveInvestigation({
+    issueKey: investigation.incidentIssueKey,
+    cloudId: params.cloudId,
+    strictIssueMatch: true,
+  });
+
+  return {
+    decisionRecord,
+    investigation: refreshed.investigation,
+    incidents: refreshed.incidents,
+  };
+}
+
+/**
+ * Updates recall economics (unit cost USD and/or prior defect probability) and re-analyzes live.
+ */
+export async function executeUpdateEconomics(params: {
+  issueKey: string;
+  unitRecallCostUsd?: number;
+  priorDefectProbability?: number;
+  cloudId?: string;
+}): Promise<{
+  investigation: InvestigationResult;
+  incidents: IncidentSummaryItem[];
+}> {
+  const updated = await updateTopologyEconomics(params.issueKey, {
+    unitRecallCostUsd: params.unitRecallCostUsd,
+    priorDefectProbability: params.priorDefectProbability,
+  });
+  if (!updated) {
+    throw new Error(`Incident ${params.issueKey} was not found in Forge Storage.`);
+  }
+  const refreshed = await executeLiveInvestigation({
+    issueKey: params.issueKey,
+    cloudId: params.cloudId,
+    strictIssueMatch: true,
+  });
+  return {
+    investigation: refreshed.investigation,
+    incidents: refreshed.incidents,
+  };
+}
+
+/**
+ * Rovo / MCP Action #1: analyze-lot-graph (GET)
  */
 export async function analyzeGraphAction(
   event: RovoRawEvent,
@@ -260,6 +371,7 @@ export async function analyzeGraphAction(
       defectiveLotCode: investigation.defectiveLotCode,
       analyzedAt: investigation.analyzedAt,
       metrics: investigation.metrics,
+      teamworkGraphContext: investigation.teamworkGraphContext,
       pallets: investigation.palletEvaluations.map((p) => ({
         code: p.node.code,
         quantityBottles: p.node.quantity,
@@ -277,7 +389,7 @@ export async function analyzeGraphAction(
         voiScore: ev.voiScore,
         expectedResolvedBottles: ev.expectedResolvedBottles,
         maxResolvedBottles: ev.maxResolvedBottles,
-        maxAvoidableRecallCostEur: ev.maxAvoidableRecallCostEur,
+        maxAvoidableRecallCostUsd: ev.maxAvoidableRecallCostUsd,
         maxUrgency: ev.maxUrgency,
         affectedPallets: ev.affectedPalletCodes,
         touchesMixedPallet: ev.touchesMixedPallet,
@@ -294,6 +406,7 @@ export async function analyzeGraphAction(
           : null,
         existingVerificationTaskKey: ev.verificationTask?.issueKey ?? null,
       })),
+      decisionsCount: investigation.decisions.length,
       humanDecisionNote: investigation.humanDecisionNote,
     };
   } catch (err) {
@@ -305,8 +418,7 @@ export async function analyzeGraphAction(
 }
 
 /**
- * Rovo Action #2: find-proof-owner (GET)
- * Queries Atlassian Teamwork Graph (+ documented Confluence/Jira fallbacks) for a missing proof.
+ * Rovo / MCP Action #2: find-proof-owner (GET)
  */
 export async function findProofOwnerAction(
   event: RovoRawEvent,
@@ -338,14 +450,14 @@ export async function findProofOwnerAction(
       return {
         success: false,
         error: requestedEvidenceId
-          ? `Preuve "${requestedEvidenceId}" non trouvée parmi les preuves manquantes de ${topology.incidentIssueKey}.`
-          : `Aucune preuve manquante sur l'incident ${topology.incidentIssueKey}.`,
+          ? `Proof "${requestedEvidenceId}" was not found among open missing proofs on ${topology.incidentIssueKey}.`
+          : `No missing proofs remain on incident ${topology.incidentIssueKey}.`,
       };
     }
 
     const node = topology.nodes.find((n) => n.id === targetEvidence.nodeId);
     if (!node) {
-      return { success: false, error: `Nœud ${targetEvidence.nodeId} introuvable dans le graphe.` };
+      return { success: false, error: `Node ${targetEvidence.nodeId} not found in DAG topology.` };
     }
 
     const owner = await resolveProofOwner({
@@ -374,8 +486,7 @@ export async function findProofOwnerAction(
 }
 
 /**
- * Rovo Action #3: simulate-resolution (GET)
- * Runs counterfactual What-If simulation (e.g., B16 vs B17) without mutating Confluence or Jira.
+ * Rovo / MCP Action #3: simulate-resolution (GET)
  */
 export async function simulateResolutionAction(
   event: RovoRawEvent,
@@ -390,7 +501,7 @@ export async function simulateResolutionAction(
       return {
         success: false,
         error:
-          'Les paramètres `evidenceId` (ex. EV-L1-PM) et `candidateLot` (ex. B16 ou B17) sont requis pour la simulation.',
+          'Both `evidenceId` (e.g., EV-L1-PM) and `candidateLot` (e.g., B16 or B17) are required to run a simulation.',
       };
     }
 
@@ -411,7 +522,7 @@ export async function simulateResolutionAction(
       deltaConfirmedBottles: sim.deltaConfirmedBottles,
       deltaUncertainBottles: sim.deltaUncertainBottles,
       deltaClearedBottles: sim.deltaClearedBottles,
-      avoidedRecallCostDeltaEur: sim.avoidedRecallCostDeltaEur,
+      avoidedRecallCostDeltaUsd: sim.avoidedRecallCostDeltaUsd,
       simulatedMetrics: sim.simulatedMetrics,
       palletTransitions: sim.palletTransitions,
       nextPriorityEvidence: sim.nextRankedEvidence[0]
@@ -422,7 +533,7 @@ export async function simulateResolutionAction(
             expectedResolvedBottles: sim.nextRankedEvidence[0].expectedResolvedBottles,
           }
         : null,
-      note: 'Simulation pure : aucune page Confluence ni ticket Jira n’a été modifié.',
+      note: 'Read-only counterfactual simulation: no Confluence page or Jira issue was modified.',
     };
   } catch (err) {
     return {
@@ -433,8 +544,7 @@ export async function simulateResolutionAction(
 }
 
 /**
- * Rovo Action #4: create-verification-task (CREATE)
- * Creates a real linked Jira verification ticket assigned to the Teamwork Graph owner.
+ * Rovo / MCP Action #4: create-verification-task (CREATE)
  */
 export async function createVerificationTaskAction(
   event: RovoRawEvent,
@@ -463,8 +573,8 @@ export async function createVerificationTaskAction(
         rationale: result.owner.rationale,
       },
       message: result.alreadyExists
-        ? `Un ticket de vérification (${result.task.issueKey}) existe déjà pour ${result.task.evidenceId}.`
-        : `Ticket Jira de vérification ${result.task.issueKey} créé et assigné à ${result.task.assigneeName}.`,
+        ? `Verification ticket ${result.task.issueKey} already exists for ${result.task.evidenceId}.`
+        : `Created Jira verification ticket ${result.task.issueKey} assigned to ${result.task.assigneeName}.`,
     };
   } catch (err) {
     return {

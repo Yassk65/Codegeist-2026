@@ -12,9 +12,10 @@ import {
   parseProductionRecordHtml,
 } from '../src/services/confluenceService';
 import {
-  buildFasoMangueTopology,
+  buildLinkedPagesTopology,
   buildProductionLogStorageHtml,
-  FASOMANGUE_RUN_BLUEPRINTS,
+  buildSunPeakTopology,
+  SUNPEAK_RUN_BLUEPRINTS,
 } from '../src/services/demoSeeder';
 import { IncidentTopology, ParsedConfluenceRecord } from '../src/types/graph';
 
@@ -26,10 +27,10 @@ function makeRecord(
   return {
     nodeId,
     pageId: `page-${nodeId}`,
-    pageTitle: `Registre ${nodeId}`,
+    pageTitle: `Production Log ${nodeId}`,
     pageUrl: `https://example.atlassian.net/wiki/spaces/QUAL/pages/${nodeId}`,
     versionNumber: 1,
-    rawFields: { 'Lot bouchons': lotCode ?? '[MANQUANT]' },
+    rawFields: { 'Cap Lot': lotCode ?? '[MISSING]' },
     resolvedLotCode: lotCode,
     isMissing: lotCode === null,
     parseStatus: lotCode === null ? 'MISSING_VALUE' : 'PARSED_OK',
@@ -37,12 +38,13 @@ function makeRecord(
   };
 }
 
-function buildBaselineScenario() {
-  const topology = buildFasoMangueTopology({
+function buildBaselineScenario(unitRecallCostUsd = 1.25) {
+  const topology = buildSunPeakTopology({
     incidentIssueKey: 'QUAL-17',
     confluenceSpaceId: 'space-1',
     confluenceSpaceKey: 'QUAL',
-    confluenceSpaceName: 'Qualité FasoMangue',
+    confluenceSpaceName: 'SunPeak Quality Ops',
+    unitRecallCostUsd,
   });
 
   const records: ParsedConfluenceRecord[] = [
@@ -60,8 +62,8 @@ function buildBaselineScenario() {
   return { topology, records, recordsByNodeId };
 }
 
-describe('LotLens Algorithmic Engine — Tri-state Propagation', () => {
-  it('propagates baseline FasoMangue Bobo-Dioulasso (12 000 btl) statuses and metrics accurately', () => {
+describe('LotLens Algorithmic Engine — Tri-State DAG Propagation', () => {
+  it('propagates baseline SunPeak Beverages Plant #04 (12,000 btl) statuses and USD metrics accurately', () => {
     const { topology, records } = buildBaselineScenario();
     const result = analyzeInvestigation({ topology, parsedRecords: records });
 
@@ -77,11 +79,11 @@ describe('LotLens Algorithmic Engine — Tri-state Propagation', () => {
     expect(result.metrics.completeRecordsCount).toBe(2);
     expect(result.metrics.totalRecordsCount).toBe(4);
 
-    // Financial KPIs at 1.25 EUR / bottle
-    expect(result.metrics.confirmedRecallCostEur).toBe(3750);
-    expect(result.metrics.avoidableRecallCostEur).toBe(8125);
-    expect(result.metrics.alreadySavedCostEur).toBe(3125);
-    expect(result.metrics.blanketRecallCostEur).toBe(15000);
+    // USD financial KPIs at $1.25 / bottle
+    expect(result.metrics.confirmedRecallCostUsd).toBe(3750);
+    expect(result.metrics.avoidableRecallCostUsd).toBe(8125);
+    expect(result.metrics.alreadySavedCostUsd).toBe(3125);
+    expect(result.metrics.blanketRecallCostUsd).toBe(15000);
 
     const statusById = Object.fromEntries(
       result.palletEvaluations.map((e) => [e.node.id, e.status])
@@ -98,7 +100,6 @@ describe('LotLens Algorithmic Engine — Tri-state Propagation', () => {
   it('applies precautionary rule on mixed pallet PAL-05 when any constituent run is CONFIRMED', () => {
     const { topology, recordsByNodeId } = buildBaselineScenario();
 
-    // RUN-L1-PM turns out to be defective B17 while RUN-L2-PM is still [MANQUANT]
     const output = propagateGraph(topology, recordsByNodeId, {
       overrides: { 'RUN-L1-PM': 'B17' },
     });
@@ -106,15 +107,14 @@ describe('LotLens Algorithmic Engine — Tri-state Propagation', () => {
     expect(output.evaluationsById['PAL-02'].status).toBe('CONFIRMED');
     expect(output.evaluationsById['PAL-05'].status).toBe('CONFIRMED');
     expect(output.evaluationsById['PAL-04'].status).toBe('UNCERTAIN');
-    expect(output.metrics.confirmedBottles).toBe(7500); // PAL-01 + PAL-02 + PAL-05
-    expect(output.metrics.uncertainBottles).toBe(2000); // PAL-04
-    expect(output.metrics.clearedBottles).toBe(2500); // PAL-03
+    expect(output.metrics.confirmedBottles).toBe(7500);
+    expect(output.metrics.uncertainBottles).toBe(2000);
+    expect(output.metrics.clearedBottles).toBe(2500);
   });
 
   it('keeps mixed pallet PAL-05 UNCERTAIN when only one of its uncertain parents is CLEARED', () => {
     const { topology, recordsByNodeId } = buildBaselineScenario();
 
-    // RUN-L1-PM turns out to be healthy B16, but RUN-L2-PM is still [MANQUANT]
     const output = propagateGraph(topology, recordsByNodeId, {
       overrides: { 'RUN-L1-PM': 'B16' },
     });
@@ -122,11 +122,11 @@ describe('LotLens Algorithmic Engine — Tri-state Propagation', () => {
     expect(output.evaluationsById['PAL-02'].status).toBe('CLEARED');
     expect(output.evaluationsById['PAL-05'].status).toBe('UNCERTAIN');
     expect(output.metrics.confirmedBottles).toBe(3000);
-    expect(output.metrics.uncertainBottles).toBe(4000); // PAL-04 + PAL-05
-    expect(output.metrics.clearedBottles).toBe(5000); // PAL-03 + PAL-02
+    expect(output.metrics.uncertainBottles).toBe(4000);
+    expect(output.metrics.clearedBottles).toBe(5000);
   });
 
-  it('clears mixed pallet PAL-05 once ALL constituent production runs are proven non-defective', () => {
+  it('clears mixed pallet PAL-05 once ALL constituent production runs are proven clean', () => {
     const { topology, records } = buildBaselineScenario();
     const resolvedRecords = records.map((r) =>
       r.nodeId === 'RUN-L1-PM' || r.nodeId === 'RUN-L2-PM' ? makeRecord(r.nodeId, 'B16') : r
@@ -139,10 +139,20 @@ describe('LotLens Algorithmic Engine — Tri-state Propagation', () => {
     expect(result.metrics.confirmedBottles).toBe(3000);
     expect(result.metrics.uncertainBottles).toBe(0);
     expect(result.metrics.clearedBottles).toBe(9000);
-    expect(result.metrics.alreadySavedCostEur).toBe(11250);
+    expect(result.metrics.alreadySavedCostUsd).toBe(11250);
     expect(
       result.palletEvaluations.find((p) => p.node.id === 'PAL-05')?.status
     ).toBe('CLEARED');
+  });
+
+  it('recalculates USD recall exposure dynamically when unit recall cost changes', () => {
+    const { topology, records } = buildBaselineScenario(2.5);
+    const result = analyzeInvestigation({ topology, parsedRecords: records });
+
+    expect(result.metrics.blanketRecallCostUsd).toBe(30000);
+    expect(result.metrics.confirmedRecallCostUsd).toBe(7500);
+    expect(result.metrics.avoidableRecallCostUsd).toBe(16250);
+    expect(result.metrics.alreadySavedCostUsd).toBe(6250);
   });
 });
 
@@ -159,7 +169,7 @@ describe('LotLens VOI Ranker & Counterfactual Simulator', () => {
     expect(ranked[0].touchesMixedPallet).toBe(true);
     // Expected resolved: 0.5 * (2500 + 2000) + 0.5 * 2500 = 3500
     expect(ranked[0].expectedResolvedBottles).toBe(3500);
-    // VOI: 0.5 * (2500*2.0 + 2000*1.6) + 0.5 * (2500*2.0) = 0.5 * 8200 + 0.5 * 5000 = 6600
+    // VOI: 0.5 * (2500*2.0 + 2000*1.6) + 0.5 * (2500*2.0) = 6600
     expect(ranked[0].voiScore).toBe(6600);
 
     expect(ranked[1].rank).toBe(2);
@@ -167,51 +177,47 @@ describe('LotLens VOI Ranker & Counterfactual Simulator', () => {
     expect(ranked[1].nodeId).toBe('RUN-L2-PM');
     // Expected resolved: 0.5 * (2000 + 2000) + 0.5 * 2000 = 3000
     expect(ranked[1].expectedResolvedBottles).toBe(3000);
-    // VOI: 0.5 * (2000*1.1 + 2000*1.6) + 0.5 * (2000*1.1) = 0.5 * 5400 + 0.5 * 2200 = 3800
+    // VOI: 0.5 * (2000*1.1 + 2000*1.6) + 0.5 * (2000*1.1) = 3800
     expect(ranked[1].voiScore).toBe(3800);
   });
 
   it('dynamically updates remaining proof VOI in counterfactual simulation (B16 vs B17)', () => {
     const { topology, recordsByNodeId } = buildBaselineScenario();
 
-    // Case 1: Simulate EV-L1-PM = B16 -> PAL-02 clears, PAL-05 now depends ONLY on EV-L2-PM!
     const simB16 = simulateSingleResolution(topology, recordsByNodeId, 'EV-L1-PM', 'B16');
     expect(simB16.outcomeKind).toBe('CLEARED');
     expect(simB16.deltaClearedBottles).toBe(2500);
-    expect(simB16.avoidedRecallCostDeltaEur).toBe(3125);
+    expect(simB16.avoidedRecallCostDeltaUsd).toBe(3125);
     expect(simB16.palletTransitions.map((p) => `${p.code}:${p.newStatus}`)).toEqual([
       'PAL-02:CLEARED',
     ]);
-    // Now EV-L2-PM resolves BOTH PAL-04 (2000 * 1.1 = 2200) and PAL-05 (2000 * 1.6 = 3200) in BOTH branches -> VOI = 5400!
     expect(simB16.nextRankedEvidence).toHaveLength(1);
     expect(simB16.nextRankedEvidence[0].evidenceId).toBe('EV-L2-PM');
     expect(simB16.nextRankedEvidence[0].voiScore).toBe(5400);
     expect(simB16.nextRankedEvidence[0].expectedResolvedBottles).toBe(4000);
 
-    // Case 2: Simulate EV-L1-PM = B17 -> PAL-02 and PAL-05 immediately confirm!
     const simB17 = simulateSingleResolution(topology, recordsByNodeId, 'EV-L1-PM', 'B17');
     expect(simB17.outcomeKind).toBe('DEFECTIVE');
     expect(simB17.deltaConfirmedBottles).toBe(4500);
     expect(simB17.resolvedBottles).toBe(4500);
-    // Remaining EV-L2-PM now only resolves PAL-04 (2000 * 1.1 = 2200) because PAL-05 is already CONFIRMED!
     expect(simB17.nextRankedEvidence).toHaveLength(1);
     expect(simB17.nextRankedEvidence[0].evidenceId).toBe('EV-L2-PM');
     expect(simB17.nextRankedEvidence[0].voiScore).toBe(2200);
     expect(simB17.nextRankedEvidence[0].expectedResolvedBottles).toBe(2000);
   });
 
-  it('uses urgency weighting to prioritize equal-volume runs feeding imminent shipments', () => {
+  it('prioritizes equal-volume runs feeding imminent CRITICAL shipments via urgency weighting', () => {
     const customTopology: IncidentTopology = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       incidentIssueKey: 'QUAL-99',
-      incidentTitle: 'Urgency tie test',
-      factoryName: 'Test Factory',
-      productName: 'Juice',
-      supplierName: 'Supplier',
+      incidentTitle: 'Urgency tie-breaker test',
+      factoryName: 'Test Facility',
+      productName: 'Beverage 1L',
+      supplierName: 'Supplier Inc.',
       defectiveLotCode: 'B17',
       clearedLotCodes: ['B16'],
-      unitRecallCostEur: 1.0,
-      currency: 'EUR',
+      unitRecallCostUsd: 1.0,
+      currency: 'USD',
       confluenceSpaceId: 'space-1',
       createdAt: '2026-01-01T00:00:00Z',
       updatedAt: '2026-01-01T00:00:00Z',
@@ -223,8 +229,8 @@ describe('LotLens VOI Ranker & Counterfactual Simulator', () => {
           label: 'Run A',
           kind: 'PRODUCTION_RUN',
           quantity: 2000,
-          unit: 'bouteilles',
-          expectedFieldKey: 'Lot bouchons',
+          unit: 'bottles',
+          expectedFieldKey: 'Cap Lot',
           candidateInputLots: ['B17', 'B16'],
           priorDefectProbability: 0.5,
         },
@@ -234,8 +240,8 @@ describe('LotLens VOI Ranker & Counterfactual Simulator', () => {
           label: 'Run B',
           kind: 'PRODUCTION_RUN',
           quantity: 2000,
-          unit: 'bouteilles',
-          expectedFieldKey: 'Lot bouchons',
+          unit: 'bottles',
+          expectedFieldKey: 'Cap Lot',
           candidateInputLots: ['B17', 'B16'],
           priorDefectProbability: 0.5,
         },
@@ -245,7 +251,7 @@ describe('LotLens VOI Ranker & Counterfactual Simulator', () => {
           label: 'Pallet Slow',
           kind: 'FINISHED_PALLET',
           quantity: 2000,
-          unit: 'bouteilles',
+          unit: 'bottles',
           urgency: 'LOW',
         },
         {
@@ -254,7 +260,7 @@ describe('LotLens VOI Ranker & Counterfactual Simulator', () => {
           label: 'Pallet Urgent',
           kind: 'FINISHED_PALLET',
           quantity: 2000,
-          unit: 'bouteilles',
+          unit: 'bottles',
           urgency: 'CRITICAL',
         },
       ],
@@ -271,17 +277,52 @@ describe('LotLens VOI Ranker & Counterfactual Simulator', () => {
 
     const ranked = rankMissingEvidence(customTopology, records);
     expect(ranked[0].nodeId).toBe('RUN-B');
-    expect(ranked[0].voiScore).toBe(4000); // 2000 * 2.0
+    expect(ranked[0].voiScore).toBe(4000);
     expect(ranked[1].nodeId).toBe('RUN-A');
-    expect(ranked[1].voiScore).toBe(2000); // 2000 * 1.0
+    expect(ranked[1].voiScore).toBe(2000);
+  });
+
+  it('builds a valid custom DAG with a mixed pallet from arbitrary linked Confluence pages', () => {
+    const custom = buildLinkedPagesTopology({
+      incidentIssueKey: 'PHARMA-42',
+      incidentTitle: 'Sterile Vial Seal Defect S42',
+      factoryName: 'NordicBio Pharma — Plant #02',
+      productName: 'Sterile Saline Vial 50mL',
+      supplierName: 'VialSeal Medical Ltd.',
+      defectiveLotCode: 'S42',
+      cleanLotCode: 'S41',
+      fieldKey: 'Seal Lot',
+      unitRecallCostUsd: 3.5,
+      confluenceSpaceId: 'space-pharma',
+      linkedPages: [
+        { id: '101', title: 'Shift A Vial Log', url: 'https://example.atlassian.net/wiki/101' },
+        { id: '102', title: 'Shift B Vial Log', url: 'https://example.atlassian.net/wiki/102' },
+        { id: '103', title: 'Shift C Vial Log', url: 'https://example.atlassian.net/wiki/103' },
+      ],
+    });
+
+    const records: ParsedConfluenceRecord[] = [
+      makeRecord('RUN-01', null),
+      makeRecord('RUN-02', 'S41'),
+      makeRecord('RUN-03', 'S42'),
+    ];
+
+    const result = analyzeInvestigation({ topology: custom, parsedRecords: records });
+    expect(result.isCustom).toBe(true);
+    expect(result.metrics.totalBottles).toBe(9000); // 3 runs * 3000
+    expect(result.palletEvaluations.some((p) => p.node.isMixedPallet)).toBe(true);
+    // Mixed pallet PAL-04 touches RUN-03 (S42 -> CONFIRMED), so PAL-04 must immediately confirm!
+    expect(result.palletEvaluations.find((p) => p.node.isMixedPallet)?.status).toBe('CONFIRMED');
+    expect(result.rankedEvidence).toHaveLength(1);
+    expect(result.rankedEvidence[0].nodeId).toBe('RUN-01');
   });
 });
 
-describe('Confluence Storage Format Parser & Edge Cases', () => {
-  it('parses all 4 generated FasoMangue Confluence XHTML pages accurately', () => {
-    for (const bp of FASOMANGUE_RUN_BLUEPRINTS) {
+describe('Confluence Storage Format Parser & Safety Edge Cases', () => {
+  it('parses all 4 generated SunPeak Confluence XHTML logs accurately', () => {
+    for (const bp of SUNPEAK_RUN_BLUEPRINTS) {
       const html = buildProductionLogStorageHtml(bp, 'QUAL-17');
-      const parsed = parseProductionRecordHtml(html, 'Lot bouchons');
+      const parsed = parseProductionRecordHtml(html, 'Cap Lot');
 
       if (bp.isComplete) {
         expect(parsed.isMissing).toBe(false);
@@ -296,27 +337,27 @@ describe('Confluence Storage Format Parser & Edge Cases', () => {
     }
   });
 
-  it('handles diverse human edits in Confluence Cloud (Status macros, plain text, entities, prefixes)', () => {
+  it('handles diverse human edits in Confluence Cloud (Status macros, custom fields, plain text, entities)', () => {
     const editedTable =
-      '<table><tbody><tr><td><p><strong>Lot bouchons</strong></p></td><td><p>Lot&nbsp;B16 (vérifié atelier)</p></td></tr></tbody></table>';
-    expect(parseProductionRecordHtml(editedTable).resolvedLotCode).toBe('B16');
+      '<table><tbody><tr><td><p><strong>Cap Lot</strong></p></td><td><p>Lot&nbsp;B16 (verified on floor)</p></td></tr></tbody></table>';
+    expect(parseProductionRecordHtml(editedTable, 'Cap Lot').resolvedLotCode).toBe('B16');
 
     const statusMacroHtml =
-      '<table><tbody><tr><td>Lot bouchons</td><td><ac:structured-macro ac:name="status"><ac:parameter ac:name="title">B17</ac:parameter></ac:structured-macro></td></tr></tbody></table>';
-    expect(parseProductionRecordHtml(statusMacroHtml).resolvedLotCode).toBe('B17');
+      '<table><tbody><tr><td>Seal Lot</td><td><ac:structured-macro ac:name="status"><ac:parameter ac:name="title">S42</ac:parameter></ac:structured-macro></td></tr></tbody></table>';
+    expect(parseProductionRecordHtml(statusMacroHtml, 'Seal Lot').resolvedLotCode).toBe('S42');
 
-    const plainTextEdit = '<p>Lot bouchons : B16</p><p>Opérateur : Moussa Traoré</p>';
-    const plainParsed = parseProductionRecordHtml(plainTextEdit);
+    const plainTextEdit = '<p>Cap Lot: B16</p><p>Operator: Elena Rostova</p>';
+    const plainParsed = parseProductionRecordHtml(plainTextEdit, 'Cap Lot');
     expect(plainParsed.resolvedLotCode).toBe('B16');
-    expect(plainParsed.operatorMention).toBe('Moussa Traoré');
+    expect(plainParsed.operatorMention).toBe('Elena Rostova');
 
-    const stillMissing = '<table><tbody><tr><td>Lot bouchons</td><td>TBD</td></tr></tbody></table>';
-    expect(parseProductionRecordHtml(stillMissing).isMissing).toBe(true);
+    const stillMissing = '<table><tbody><tr><td>Cap Lot</td><td>TBD</td></tr></tbody></table>';
+    expect(parseProductionRecordHtml(stillMissing, 'Cap Lot').isMissing).toBe(true);
 
-    const missingFieldHtml = '<p>Page vide sans champs qualité</p>';
-    expect(parseProductionRecordHtml(missingFieldHtml).parseStatus).toBe('PARSE_ERROR');
+    const missingFieldHtml = '<p>Empty page with no traceability fields</p>';
+    expect(parseProductionRecordHtml(missingFieldHtml, 'Cap Lot').parseStatus).toBe('PARSE_ERROR');
 
-    expect(extractLotCodeFromFieldValue('[MANQUANT] - vérifier cahier')).toBeNull();
+    expect(extractLotCodeFromFieldValue('[MISSING] - check floor binder')).toBeNull();
     expect(normalizeLotCode('  b17  ')).toBe('B17');
     expect(deriveEvidenceId('RUN-L1-PM')).toBe('EV-L1-PM');
   });
@@ -367,10 +408,10 @@ describe('Confluence Storage Format Parser & Edge Cases', () => {
         {
           id: 'PAL-ORPHAN',
           code: 'PAL-ORPHAN',
-          label: 'Palette sans source amont',
+          label: 'Pallet with no upstream edges',
           kind: 'FINISHED_PALLET',
           quantity: 500,
-          unit: 'bouteilles',
+          unit: 'bottles',
           urgency: 'MEDIUM',
         },
       ],

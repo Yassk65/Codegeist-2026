@@ -1,12 +1,16 @@
 import React from 'react';
 import {
   Box,
+  Code,
   Heading,
   HorizontalStackBarChart,
+  Icon,
   Inline,
   Lozenge,
   SectionMessage,
   Stack,
+  Tag,
+  TagGroup,
   Text,
   xcss,
 } from '@forge/react';
@@ -69,33 +73,48 @@ const chartContainerStyle = xcss({
   padding: 'space.200',
 });
 
+const twgCardStyle = xcss({
+  backgroundColor: 'elevation.surface.raised',
+  borderColor: 'color.border.discovery',
+  borderStyle: 'solid',
+  borderWidth: 'border.width',
+  borderRadius: 'radius.xlarge',
+  padding: 'space.150',
+});
+
 function formatNumber(n: number): string {
-  return n.toLocaleString('fr-FR');
+  return n.toLocaleString('en-US');
 }
 
-function formatEur(amount: number): string {
-  return `${amount.toLocaleString('fr-FR', { minimumFractionDigits: 0, maximumFractionDigits: 2 })} €`;
+function formatUsd(amount: number): string {
+  return `$${amount.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
 }
 
 export const ScopeSummary: React.FC<ScopeSummaryProps> = ({ investigation }) => {
-  const { metrics } = investigation;
+  const { metrics, teamworkGraphContext } = investigation;
 
   const chartData = [
     {
-      scope: 'Production du jour',
-      statut: 'Confirmées (rappel)',
-      bouteilles: metrics.confirmedBottles,
+      scope: 'Production Scope',
+      status: 'Confirmed (Recall)',
+      bottles: metrics.confirmedBottles,
     },
     {
-      scope: 'Production du jour',
-      statut: 'Incertaines (preuve manquante)',
-      bouteilles: metrics.uncertainBottles,
+      scope: 'Production Scope',
+      status: 'Uncertain (Missing Proof)',
+      bottles: metrics.uncertainBottles,
     },
     {
-      scope: 'Production du jour',
-      statut: 'Écartées (conformes)',
-      bouteilles: metrics.clearedBottles,
+      scope: 'Production Scope',
+      status: 'Cleared (Safe to Ship)',
+      bottles: metrics.clearedBottles,
     },
+  ];
+
+  const semanticPalette = [
+    { key: 'Confirmed (Recall)', value: 'color.chart.danger' as const },
+    { key: 'Uncertain (Missing Proof)', value: 'color.chart.warning' as const },
+    { key: 'Cleared (Safe to Ship)', value: 'color.chart.success' as const },
   ];
 
   return (
@@ -105,13 +124,13 @@ export const ScopeSummary: React.FC<ScopeSummaryProps> = ({ investigation }) => 
           <Stack space="space.075">
             <Inline space="space.100" alignBlock="center" spread="space-between">
               <Text size="small" weight="semibold" color="color.text.subtle">
-                Confirmées
+                Confirmed
               </Text>
               <Lozenge appearance="removed">CONFIRMED</Lozenge>
             </Inline>
             <Heading size="medium">{formatNumber(metrics.confirmedBottles)} btl</Heading>
             <Text size="small" color="color.text.subtle">
-              {metrics.confirmedPallets} palette(s) · Coût rappel : {formatEur(metrics.confirmedRecallCostEur)}
+              {metrics.confirmedPallets} pallet(s) · Recall cost: {formatUsd(metrics.confirmedRecallCostUsd)}
             </Text>
           </Stack>
         </Box>
@@ -120,13 +139,13 @@ export const ScopeSummary: React.FC<ScopeSummaryProps> = ({ investigation }) => 
           <Stack space="space.075">
             <Inline space="space.100" alignBlock="center" spread="space-between">
               <Text size="small" weight="semibold" color="color.text.subtle">
-                Incertaines
+                Uncertain
               </Text>
               <Lozenge appearance="moved">UNCERTAIN</Lozenge>
             </Inline>
             <Heading size="medium">{formatNumber(metrics.uncertainBottles)} btl</Heading>
             <Text size="small" color="color.text.subtle">
-              {metrics.uncertainPallets} palette(s) · {metrics.uncertaintyRatioPct}% du lot total
+              {metrics.uncertainPallets} pallet(s) · {metrics.uncertaintyRatioPct}% of total batch
             </Text>
           </Stack>
         </Box>
@@ -135,13 +154,13 @@ export const ScopeSummary: React.FC<ScopeSummaryProps> = ({ investigation }) => 
           <Stack space="space.075">
             <Inline space="space.100" alignBlock="center" spread="space-between">
               <Text size="small" weight="semibold" color="color.text.subtle">
-                Écartées
+                Cleared
               </Text>
               <Lozenge appearance="success">CLEARED</Lozenge>
             </Inline>
             <Heading size="medium">{formatNumber(metrics.clearedBottles)} btl</Heading>
             <Text size="small" color="color.text.subtle">
-              {metrics.clearedPallets} palette(s) · Déjà évité : {formatEur(metrics.alreadySavedCostEur)}
+              {metrics.clearedPallets} pallet(s) · Already saved: {formatUsd(metrics.alreadySavedCostUsd)}
             </Text>
           </Stack>
         </Box>
@@ -150,15 +169,15 @@ export const ScopeSummary: React.FC<ScopeSummaryProps> = ({ investigation }) => 
           <Stack space="space.075">
             <Inline space="space.100" alignBlock="center" spread="space-between">
               <Text size="small" weight="semibold" color="color.text.subtle">
-                Coût évitable en jeu
+                Avoidable Exposure
               </Text>
               <Lozenge appearance="inprogress">
-                {metrics.completeRecordsCount}/{metrics.totalRecordsCount} registres
+                {metrics.completeRecordsCount}/{metrics.totalRecordsCount} logs
               </Lozenge>
             </Inline>
-            <Heading size="medium">{formatEur(metrics.avoidableRecallCostEur)}</Heading>
+            <Heading size="medium">{formatUsd(metrics.avoidableRecallCostUsd)}</Heading>
             <Text size="small" color="color.text.subtle">
-              Rappel aveugle (12k btl) : {formatEur(metrics.blanketRecallCostEur)}
+              Blanket recall ({formatNumber(metrics.totalBottles)} btl): {formatUsd(metrics.blanketRecallCostUsd)}
             </Text>
           </Stack>
         </Box>
@@ -168,29 +187,77 @@ export const ScopeSummary: React.FC<ScopeSummaryProps> = ({ investigation }) => 
         <Stack space="space.100">
           <Inline spread="space-between" alignBlock="center" shouldWrap>
             <Text weight="semibold" size="small">
-              Répartition du périmètre ({formatNumber(metrics.totalBottles)} bouteilles — lot suspect {investigation.defectiveLotCode})
+              Recall Scope Breakdown ({formatNumber(metrics.totalBottles)} bottles — Defective Lot {investigation.defectiveLotCode})
             </Text>
             <Text size="small" color="color.text.subtlest">
-              Unité de coût : {formatEur(investigation.unitRecallCostEur)} / bouteille
+              Unit recall cost: {formatUsd(investigation.unitRecallCostUsd)} / bottle
             </Text>
           </Inline>
           <HorizontalStackBarChart
             data={chartData}
             xAccessor="scope"
-            yAccessor="bouteilles"
-            colorAccessor="statut"
+            yAccessor="bottles"
+            colorAccessor="status"
+            colorPalette={semanticPalette}
             height={145}
             showBorder={false}
           />
         </Stack>
       </Box>
 
+      {teamworkGraphContext && teamworkGraphContext.queriesExecuted.length > 0 && (
+        <Box xcss={twgCardStyle}>
+          <Stack space="space.075">
+            <Inline spread="space-between" alignBlock="center" shouldWrap>
+              <Inline space="space.075" alignBlock="center">
+                <Icon glyph="people-group" label="" size="small" color="color.icon.discovery" />
+                <Text size="small" weight="semibold">
+                  Atlassian Teamwork Graph — Live Cross-Product Context
+                </Text>
+              </Inline>
+              <Lozenge appearance={teamworkGraphContext.liveGraphMatches > 0 ? 'new' : 'inprogress'}>
+                {teamworkGraphContext.liveGraphMatches > 0
+                  ? `${teamworkGraphContext.liveGraphMatches} Live Graph Match(es)`
+                  : 'Queried + Fallback Active'}
+              </Lozenge>
+            </Inline>
+
+            <TagGroup>
+              {teamworkGraphContext.queriesExecuted.map((q) => (
+                <Tag key={q} text={`GraphQL: ${q}`} color="purpleLight" />
+              ))}
+              {teamworkGraphContext.connectedTeam && (
+                <Tag
+                  text={`Team: ${teamworkGraphContext.connectedTeam.displayName} (${teamworkGraphContext.connectedTeam.memberCount})`}
+                  color="blueLight"
+                />
+              )}
+              {teamworkGraphContext.linkedJiraWorkItems.length > 0 && (
+                <Tag
+                  text={`Linked Jira Work Items: ${teamworkGraphContext.linkedJiraWorkItems.length}`}
+                  color="tealLight"
+                />
+              )}
+            </TagGroup>
+
+            {teamworkGraphContext.linkedJiraWorkItems.length > 0 && (
+              <Text size="small" color="color.text.subtle">
+                Connected work items discovered via <Code>jiraWorkItemHierarchy</Code>:{' '}
+                {teamworkGraphContext.linkedJiraWorkItems
+                  .map((wi) => `${wi.key} (${wi.status ?? wi.relationship})`)
+                  .join(', ')}
+              </Text>
+            )}
+          </Stack>
+        </Box>
+      )}
+
       <SectionMessage
         appearance={metrics.missingEvidenceCount > 0 ? 'warning' : 'success'}
         title={
           metrics.missingEvidenceCount > 0
-            ? `Décision de rappel sous contrôle humain — ${metrics.missingEvidenceCount} preuve(s) manquante(s)`
-            : 'Traçabilité complète — prêt pour la décision Qualité'
+            ? `Human-in-the-loop Recall Control — ${metrics.missingEvidenceCount} missing proof(s)`
+            : 'Traceability Complete — Ready for Quality Sign-Off'
         }
       >
         <Text>{investigation.humanDecisionNote}</Text>

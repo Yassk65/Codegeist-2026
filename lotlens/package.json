@@ -1,15 +1,15 @@
 {
   "name": "lotlens",
-  "version": "1.0.0",
-  "description": "LotLens — Find the missing proof: Production quality traceability, Value of Information evidence ranking, Teamwork Graph ownership discovery, and Rovo Agent for Atlassian Forge (Codegeist 2026).",
+  "version": "1.1.0",
+  "description": "LotLens — Find the Missing Proof: Production quality traceability on DAGs, Value of Information proof ranking, Atlassian Teamwork Graph ownership discovery, Rovo Agent, and Atlassian MCP server for Codegeist 2026.",
   "main": "src/index.ts",
   "license": "MIT",
   "private": true,
   "scripts": {
-    "lint": "eslint \"src/**/*.{ts,tsx}\"",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "lint": "tsc --noEmit && forge lint",
     "validate": "npm run typecheck && npm test && forge lint"
   },
   "devDependencies": {

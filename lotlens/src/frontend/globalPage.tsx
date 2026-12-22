@@ -4,8 +4,8 @@ import ForgeReconciler, {
   Box,
   Button,
   Code,
+  CodeBlock,
   DynamicTable,
-  EmptyState,
   Heading,
   Icon,
   Inline,
@@ -41,6 +41,9 @@ import { ScopeSummary } from './components/ScopeSummary';
 import { EvidenceRankList } from './components/EvidenceRankList';
 import { LineageTable } from './components/LineageTable';
 import { WhatIfSimulator } from './components/WhatIfSimulator';
+import { DecisionSignOff } from './components/DecisionSignOff';
+import { CustomInvestigationBuilder } from './components/CustomInvestigationBuilder';
+import { ErrorBoundary } from './components/ErrorBoundary';
 
 interface BootstrapResponse {
   projects: JiraProjectOption[];
@@ -57,6 +60,7 @@ interface GetInvestigationResponse {
   issueKey: string;
   siteBaseUrl?: string;
   investigation?: InvestigationResult;
+  incidents?: IncidentSummaryItem[];
 }
 
 interface SelectOption {
@@ -64,9 +68,11 @@ interface SelectOption {
   value: string;
 }
 
+const MCP_ENDPOINT_URL = 'https://mcp.atlassian.com/forge/23b21bb2-9917-4000-98cd-1ac13f0c4af3';
+
 const pageShellStyle = xcss({
   padding: 'space.300',
-  maxWidth: '1240px',
+  maxWidth: '1260px',
 });
 
 const heroCardStyle = xcss({
@@ -133,11 +139,14 @@ const GlobalPageApp: React.FC = () => {
       if (res.configured && res.investigation) {
         setInvestigation(res.investigation);
         setSelectedIssueKey(res.investigation.incidentIssueKey);
+        if (res.incidents) {
+          setIncidents(res.incidents);
+        }
         if (announce) {
           showFlag({
             id: `lotlens-global-refresh-${Date.now()}`,
-            title: `Incident ${res.investigation.incidentIssueKey} réanalysé`,
-            description: `${res.investigation.metrics.completeRecordsCount}/${res.investigation.metrics.totalRecordsCount} registres Confluence complets.`,
+            title: `Re-analyzed ${res.investigation.incidentIssueKey} live`,
+            description: `${res.investigation.metrics.completeRecordsCount}/${res.investigation.metrics.totalRecordsCount} Confluence logs complete.`,
             type: 'success',
             isAutoDismiss: true,
           });
@@ -145,10 +154,6 @@ const GlobalPageApp: React.FC = () => {
       } else {
         setInvestigation(null);
       }
-      const latestList = (await invoke<{ activeIssueKey?: string; incidents: IncidentSummaryItem[] }>(
-        'listIncidents'
-      )) as { activeIssueKey?: string; incidents: IncidentSummaryItem[] };
-      setIncidents(latestList.incidents);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
     } finally {
@@ -160,21 +165,28 @@ const GlobalPageApp: React.FC = () => {
     setIsBootstrapping(true);
     setErrorMessage(null);
     try {
-      const boot = (await invoke<BootstrapResponse>('getBootstrapOptions')) as BootstrapResponse;
-      setProjects(boot.projects);
-      setSpaces(boot.spaces);
-      setIncidents(boot.incidents);
-      setSiteBaseUrl(boot.siteBaseUrl);
-      setBootstrapWarnings(boot.warnings);
+      const boot = (await invoke<BootstrapResponse>('getBootstrapOptions')) as
+        | Partial<BootstrapResponse>
+        | undefined;
+      const loadedProjects = Array.isArray(boot?.projects) ? boot.projects : [];
+      const loadedSpaces = Array.isArray(boot?.spaces) ? boot.spaces : [];
+      const loadedIncidents = Array.isArray(boot?.incidents) ? boot.incidents : [];
+      const loadedWarnings = Array.isArray(boot?.warnings) ? boot.warnings : [];
 
-      if (boot.projects.length > 0) {
-        setSelectedProjectKey((prev) => prev || boot.projects[0].key);
+      setProjects(loadedProjects);
+      setSpaces(loadedSpaces);
+      setIncidents(loadedIncidents);
+      setSiteBaseUrl(boot?.siteBaseUrl);
+      setBootstrapWarnings(loadedWarnings);
+
+      if (loadedProjects.length > 0) {
+        setSelectedProjectKey((prev) => prev || loadedProjects[0].key);
       }
-      if (boot.spaces.length > 0) {
-        setSelectedSpaceId((prev) => prev || boot.spaces[0].id);
+      if (loadedSpaces.length > 0) {
+        setSelectedSpaceId((prev) => prev || loadedSpaces[0].id);
       }
 
-      const targetKey = boot.activeIssueKey ?? boot.incidents[0]?.incidentIssueKey;
+      const targetKey = boot?.activeIssueKey ?? loadedIncidents[0]?.incidentIssueKey;
       if (targetKey) {
         setSelectedIssueKey(targetKey);
         await fetchInvestigationByKey(targetKey, false);
@@ -188,10 +200,17 @@ const GlobalPageApp: React.FC = () => {
 
   useEffect(() => {
     void loadBootstrap();
-    rovo
-      .isEnabled()
-      .then((enabled) => setRovoAvailable(Boolean(enabled)))
-      .catch(() => setRovoAvailable(false));
+    const checkRovo = async () => {
+      try {
+        if (typeof rovo?.isEnabled === 'function') {
+          const enabled = await rovo.isEnabled();
+          setRovoAvailable(Boolean(enabled));
+        }
+      } catch {
+        setRovoAvailable(false);
+      }
+    };
+    void checkRovo();
   }, [loadBootstrap]);
 
   const handleSeedDemo = async () => {
@@ -200,32 +219,33 @@ const GlobalPageApp: React.FC = () => {
     setStatusNotice(null);
 
     try {
-      const res = (await invoke<{ seed: SeedDemoResult; investigation: InvestigationResult }>(
-        'seedDemoScenario',
-        {
-          projectKey: selectedProjectKey || undefined,
-          spaceId: selectedSpaceId || undefined,
-        }
-      )) as { seed: SeedDemoResult; investigation: InvestigationResult };
+      const res = (await invoke<{
+        seed: SeedDemoResult;
+        investigation: InvestigationResult;
+        incidents: IncidentSummaryItem[];
+      }>('seedDemoScenario', {
+        projectKey: selectedProjectKey || undefined,
+        spaceId: selectedSpaceId || undefined,
+      })) as {
+        seed: SeedDemoResult;
+        investigation: InvestigationResult;
+        incidents: IncidentSummaryItem[];
+      };
 
       setInvestigation(res.investigation);
       setSelectedIssueKey(res.seed.incidentIssueKey);
+      setIncidents(res.incidents);
       setActiveTab(0);
       setStatusNotice(
-        `Scénario FasoMangue Bobo-Dioulasso créé : ticket Jira ${res.seed.incidentIssueKey} + 4 vraies pages Confluence dans « ${res.seed.confluenceSpaceName} ».`
+        `SunPeak Beverages Plant #04 scenario created: Jira incident ${res.seed.incidentIssueKey} + 4 real Confluence production logs in space "${res.seed.confluenceSpaceName}".`
       );
       showFlag({
         id: `lotlens-global-seed-${Date.now()}`,
-        title: `Scénario démo prêt (${res.seed.incidentIssueKey})`,
-        description: `4 registres Confluence créés (2 complets, 2 avec [MANQUANT]).`,
+        title: `Demo scenario ready (${res.seed.incidentIssueKey})`,
+        description: '4 real Confluence logs created (2 complete, 2 with [MISSING]).',
         type: 'success',
         isAutoDismiss: true,
       });
-
-      const latestList = (await invoke<{ activeIssueKey?: string; incidents: IncidentSummaryItem[] }>(
-        'listIncidents'
-      )) as { activeIssueKey?: string; incidents: IncidentSummaryItem[] };
-      setIncidents(latestList.incidents);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
     } finally {
@@ -252,8 +272,8 @@ const GlobalPageApp: React.FC = () => {
 
       setStatusNotice(
         res.alreadyExists
-          ? `Le ticket ${res.task.issueKey} existe déjà pour ${evidence.nodeCode}.`
-          : `Ticket Jira de vérification ${res.task.issueKey} créé et assigné à ${res.task.assigneeName}.`
+          ? `Verification ticket ${res.task.issueKey} already exists for ${evidence.nodeCode}.`
+          : `Created Jira verification ticket ${res.task.issueKey} assigned to ${res.task.assigneeName}.`
       );
       await fetchInvestigationByKey(investigation.incidentIssueKey, false);
     } catch (err) {
@@ -265,8 +285,8 @@ const GlobalPageApp: React.FC = () => {
 
   const handleOpenRovo = async () => {
     const prompt = investigation
-      ? `Analyse l'incident ${investigation.incidentIssueKey} (${investigation.factoryName}, lot ${investigation.defectiveLotCode}), explique quelle preuve chercher en #1 et qui la détient via Teamwork Graph.`
-      : 'Analyse l’incident LotLens actif et classe les preuves manquantes par score VOI.';
+      ? `Analyze quality incident ${investigation.incidentIssueKey} (${investigation.factoryName}, defective lot ${investigation.defectiveLotCode}), explain why the #1 missing proof ranks first by VOI, and identify its owner via Atlassian Teamwork Graph.`
+      : 'Analyze the active LotLens incident and rank the missing proofs by Value of Information.';
     try {
       await rovo.open({
         type: 'forge',
@@ -291,11 +311,12 @@ const GlobalPageApp: React.FC = () => {
 
   const incidentHead = {
     cells: [
-      { key: 'key', content: 'Incident Jira', isSortable: true },
-      { key: 'factory', content: 'Usine & Produit' },
-      { key: 'lot', content: 'Lot suspect' },
-      { key: 'scope', content: 'Répartition bouteilles' },
-      { key: 'missing', content: 'Preuves manquantes' },
+      { key: 'key', content: 'Jira Incident', isSortable: true },
+      { key: 'factory', content: 'Facility & Product' },
+      { key: 'lot', content: 'Defective Lot' },
+      { key: 'scope', content: 'Bottle Scope Breakdown' },
+      { key: 'missing', content: 'Missing Proofs' },
+      { key: 'decision', content: 'Sign-Off' },
       { key: 'actions', content: 'Actions' },
     ],
   };
@@ -314,8 +335,9 @@ const GlobalPageApp: React.FC = () => {
               <Inline space="space.075" alignBlock="center">
                 <Code>{inc.incidentIssueKey}</Code>
                 {inc.incidentIssueKey === selectedIssueKey && (
-                  <Lozenge appearance="inprogress">Actif</Lozenge>
+                  <Lozenge appearance="inprogress">Active</Lozenge>
                 )}
+                {inc.isCustom && <Lozenge appearance="new">Custom</Lozenge>}
               </Inline>
               <Text size="small" color="color.text.subtle">
                 {inc.incidentTitle}
@@ -343,13 +365,13 @@ const GlobalPageApp: React.FC = () => {
           content: (
             <Stack space="space.050">
               <Text size="small">
-                Total : {inc.totalBottles.toLocaleString('fr-FR')} btl
+                Total: {inc.totalBottles.toLocaleString('en-US')} btl
               </Text>
               {typeof inc.uncertainBottles === 'number' && (
                 <Text size="small" color="color.text.subtle">
-                  Confirmées : {(inc.confirmedBottles ?? 0).toLocaleString('fr-FR')} · Incertaines :{' '}
-                  {inc.uncertainBottles.toLocaleString('fr-FR')} · Écartées :{' '}
-                  {(inc.clearedBottles ?? 0).toLocaleString('fr-FR')}
+                  Confirmed: {(inc.confirmedBottles ?? 0).toLocaleString('en-US')} · Uncertain:{' '}
+                  {inc.uncertainBottles.toLocaleString('en-US')} · Cleared:{' '}
+                  {(inc.clearedBottles ?? 0).toLocaleString('en-US')}
                 </Text>
               )}
             </Stack>
@@ -359,7 +381,7 @@ const GlobalPageApp: React.FC = () => {
           key: inc.missingEvidenceCount ?? 0,
           content:
             typeof inc.missingEvidenceCount === 'number' ? (
-              <Badge appearance={inc.missingEvidenceCount > 0 ? 'important' : 'added'}>
+              <Badge appearance={inc.missingEvidenceCount > 0 ? 'important' : 'added'} max={false}>
                 {inc.missingEvidenceCount}
               </Badge>
             ) : (
@@ -367,6 +389,14 @@ const GlobalPageApp: React.FC = () => {
                 —
               </Text>
             ),
+        },
+        {
+          key: inc.latestDecisionLabel ?? 'pending',
+          content: inc.latestDecisionLabel ? (
+            <Lozenge appearance="success">{inc.latestDecisionLabel.split(' (')[0]}</Lozenge>
+          ) : (
+            <Lozenge appearance="default">Pending Sign-Off</Lozenge>
+          ),
         },
         {
           key: 'actions',
@@ -380,10 +410,10 @@ const GlobalPageApp: React.FC = () => {
                   void fetchInvestigationByKey(inc.incidentIssueKey, false);
                 }}
               >
-                Inspecter
+                Inspect
               </Button>
               <LinkButton appearance="subtle" spacing="compact" href={jiraUrl} target="_blank">
-                Ouvrir Jira
+                Open Jira
               </LinkButton>
             </Inline>
           ),
@@ -392,15 +422,86 @@ const GlobalPageApp: React.FC = () => {
     };
   });
 
+  const mcpToolsHead = {
+    cells: [
+      { key: 'tool', content: 'Action / MCP Tool Key' },
+      { key: 'verb', content: 'Verb' },
+      { key: 'purpose', content: 'Deterministic Capability (Zero Paid Forge LLM)' },
+    ],
+  };
+
+  const mcpToolsRows = [
+    {
+      key: 'analyze-lot-graph',
+      cells: [
+        { key: 'tool', content: <Code>analyze-lot-graph</Code> },
+        { key: 'verb', content: <Lozenge appearance="inprogress">GET</Lozenge> },
+        {
+          key: 'purpose',
+          content: (
+            <Text size="small">
+              Reads live Confluence v2 logs, propagates tri-state risk on DAG, ranks missing proofs by urgency-weighted VOI, and returns Teamwork Graph context.
+            </Text>
+          ),
+        },
+      ],
+    },
+    {
+      key: 'find-proof-owner',
+      cells: [
+        { key: 'tool', content: <Code>find-proof-owner</Code> },
+        { key: 'verb', content: <Lozenge appearance="inprogress">GET</Lozenge> },
+        {
+          key: 'purpose',
+          content: (
+            <Text size="small">
+              Queries Atlassian Teamwork Graph (atlassianUserContent, atlassianTeamsBySpace, atlassianTeamMembers) with transparent Confluence/Jira fallbacks.
+            </Text>
+          ),
+        },
+      ],
+    },
+    {
+      key: 'simulate-resolution',
+      cells: [
+        { key: 'tool', content: <Code>simulate-resolution</Code> },
+        { key: 'verb', content: <Lozenge appearance="inprogress">GET</Lozenge> },
+        {
+          key: 'purpose',
+          content: (
+            <Text size="small">
+              Runs read-only counterfactual simulations (e.g., B16 vs. B17) to preview mixed-pallet transitions, recall savings, and updated VOI priorities.
+            </Text>
+          ),
+        },
+      ],
+    },
+    {
+      key: 'create-verification-task',
+      cells: [
+        { key: 'tool', content: <Code>create-verification-task</Code> },
+        { key: 'verb', content: <Lozenge appearance="moved">CREATE</Lozenge> },
+        {
+          key: 'purpose',
+          content: (
+            <Text size="small">
+              Creates a real linked Jira verification ticket assigned to the discovered proof owner with a direct link to the incomplete Confluence page.
+            </Text>
+          ),
+        },
+      ],
+    },
+  ];
+
   if (isBootstrapping) {
     return (
       <Box xcss={pageShellStyle}>
         <Inline space="space.150" alignBlock="center">
           <Spinner size="large" />
           <Stack space="space.050">
-            <Heading size="small">Chargement de LotLens…</Heading>
+            <Heading size="small">Loading LotLens…</Heading>
             <Text color="color.text.subtle">
-              Connexion aux projets Jira, espaces Confluence et enquêtes enregistrées dans Forge Storage.
+              Connecting to Jira projects, Confluence spaces, and tracked investigations in Forge Storage.
             </Text>
           </Stack>
         </Inline>
@@ -417,20 +518,21 @@ const GlobalPageApp: React.FC = () => {
               <Stack space="space.050">
                 <Inline space="space.100" alignBlock="center">
                   <Icon glyph="data-flow" label="" size="medium" color="color.icon.information" />
-                  <Heading size="large">LotLens — Find the missing proof</Heading>
+                  <Heading size="large">LotLens — Find the Missing Proof</Heading>
                   <Lozenge appearance="new">Codegeist 2026</Lozenge>
                 </Inline>
                 <Text color="color.text.subtle">
-                  Traçabilité agroalimentaire & industrielle sur graphe DAG : identifie la preuve
-                  manquante à plus forte Valeur de l’Information (VOI), trouve son détenteur via
-                  Atlassian Teamwork Graph et orchestre sa vérification dans Jira.
+                  Manufacturing &amp; food-safety quality traceability on Atlassian Forge: propagates
+                  tri-state risk across production DAGs, ranks the highest-VOI missing proof, locates
+                  owners via Teamwork Graph, and orchestrates human-in-the-loop verification across
+                  Jira, Confluence, Rovo, and MCP.
                 </Text>
               </Stack>
 
               <Inline space="space.100">
                 {rovoAvailable && (
                   <Button appearance="subtle" onClick={handleOpenRovo}>
-                    Ouvrir LotLens dans Rovo
+                    Open LotLens in Rovo
                   </Button>
                 )}
                 {investigation && (
@@ -439,7 +541,7 @@ const GlobalPageApp: React.FC = () => {
                     isLoading={isLoadingInvestigation}
                     onClick={() => void fetchInvestigationByKey(investigation.incidentIssueKey, true)}
                   >
-                    Réanalyser en direct
+                    Re-analyze Live
                   </LoadingButton>
                 )}
               </Inline>
@@ -447,28 +549,26 @@ const GlobalPageApp: React.FC = () => {
 
             <Box xcss={seederBoxStyle}>
               <Stack space="space.150">
-                <Inline spread="space-between" alignBlock="center" shouldWrap>
-                  <Stack space="space.050">
-                    <Text weight="semibold">
-                      Initialisation 1-clic — Scénario FasoMangue Bobo-Dioulasso (Lot B17)
-                    </Text>
-                    <Text size="small" color="color.text.subtle">
-                      Crée un vrai ticket d’incident Jira + 4 vraies pages Confluence de registres
-                      (2 complètes, 2 avec [MANQUANT], 12 000 bouteilles, palette mixte PAL-05) et
-                      enregistre la topologie dans Forge Storage.
-                    </Text>
-                  </Stack>
-                </Inline>
+                <Stack space="space.050">
+                  <Text weight="semibold">
+                    1-Click Demo Setup — SunPeak Beverages Plant #04 (Defective Cap Lot B17)
+                  </Text>
+                  <Text size="small" color="color.text.subtle">
+                    Creates a real Jira quality incident + 4 real Confluence production logs (2 complete,
+                    2 with [MISSING], 12,000 bottles, mixed pallet PAL-05, imminent &lt;4h Miami dispatch)
+                    and saves the DAG topology in Forge Storage.
+                  </Text>
+                </Stack>
 
                 <Inline space="space.200" shouldWrap alignBlock="end">
                   <Box xcss={xcss({ minWidth: '220px', flexGrow: 1 })}>
                     <Stack space="space.050">
-                      <Label labelFor="lotlens-global-project">Projet Jira cible</Label>
+                      <Label labelFor="lotlens-global-project">Target Jira Project</Label>
                       <Select
                         inputId="lotlens-global-project"
                         options={projectOptions}
                         value={projectOptions.find((o) => o.value === selectedProjectKey)}
-                        placeholder="Choisir un projet Jira"
+                        placeholder="Select a Jira project"
                         onChange={(opt: SelectOption | null) => {
                           if (opt?.value) {
                             setSelectedProjectKey(opt.value);
@@ -480,12 +580,12 @@ const GlobalPageApp: React.FC = () => {
 
                   <Box xcss={xcss({ minWidth: '220px', flexGrow: 1 })}>
                     <Stack space="space.050">
-                      <Label labelFor="lotlens-global-space">Espace Confluence cible</Label>
+                      <Label labelFor="lotlens-global-space">Target Confluence Space</Label>
                       <Select
                         inputId="lotlens-global-space"
                         options={spaceOptions}
                         value={spaceOptions.find((o) => o.value === selectedSpaceId)}
-                        placeholder="Choisir un espace Confluence"
+                        placeholder="Select a Confluence space"
                         onChange={(opt: SelectOption | null) => {
                           if (opt?.value) {
                             setSelectedSpaceId(opt.value);
@@ -501,7 +601,7 @@ const GlobalPageApp: React.FC = () => {
                     isDisabled={projects.length === 0 || spaces.length === 0}
                     onClick={handleSeedDemo}
                   >
-                    Initialiser le scénario démo (Bobo-Dioulasso — Lot B17)
+                    Initialize Demo Scenario (SunPeak Plant #04 — Lot B17)
                   </LoadingButton>
                 </Inline>
               </Stack>
@@ -510,7 +610,7 @@ const GlobalPageApp: React.FC = () => {
         </Box>
 
         {bootstrapWarnings.length > 0 && (
-          <SectionMessage appearance="warning" title="Vérification des accès produits">
+          <SectionMessage appearance="warning" title="Product access notice">
             <Stack space="space.050">
               {bootstrapWarnings.map((w, i) => (
                 <Text key={i} size="small">
@@ -522,13 +622,13 @@ const GlobalPageApp: React.FC = () => {
         )}
 
         {statusNotice && (
-          <SectionMessage appearance="success" title="Mise à jour LotLens">
+          <SectionMessage appearance="success" title="LotLens update">
             <Text>{statusNotice}</Text>
           </SectionMessage>
         )}
 
         {errorMessage && (
-          <SectionMessage appearance="error" title="Erreur">
+          <SectionMessage appearance="error" title="Error">
             <Text>{errorMessage}</Text>
           </SectionMessage>
         )}
@@ -540,10 +640,11 @@ const GlobalPageApp: React.FC = () => {
         >
           <TabList>
             <Tab>
-              Enquête active {investigation ? `(${investigation.incidentIssueKey})` : ''}
+              Active Investigation {investigation ? `(${investigation.incidentIssueKey})` : ''}
             </Tab>
-            <Tab>Tous les incidents ({incidents.length})</Tab>
-            <Tab>Guide de démonstration & Architecture</Tab>
+            <Tab>Custom Investigation Builder</Tab>
+            <Tab>All Incidents ({incidents.length})</Tab>
+            <Tab>Rovo Agent, MCP &amp; Demo Guide</Tab>
           </TabList>
 
           <TabPanel>
@@ -551,7 +652,7 @@ const GlobalPageApp: React.FC = () => {
               {isLoadingInvestigation && !investigation ? (
                 <Inline space="space.150" alignBlock="center">
                   <Spinner size="medium" />
-                  <Text>Lecture des pages Confluence et calcul VOI en cours…</Text>
+                  <Text>Reading live Confluence logs and computing VOI…</Text>
                 </Inline>
               ) : investigation ? (
                 <Stack space="space.250">
@@ -561,6 +662,7 @@ const GlobalPageApp: React.FC = () => {
                         {investigation.incidentIssueKey} — {investigation.factoryName}
                       </Heading>
                       <Lozenge appearance="removed">Lot {investigation.defectiveLotCode}</Lozenge>
+                      {investigation.isCustom && <Lozenge appearance="new">Custom Graph</Lozenge>}
                     </Inline>
                     <Link
                       href={
@@ -570,7 +672,7 @@ const GlobalPageApp: React.FC = () => {
                       }
                       openNewTab
                     >
-                      Ouvrir le ticket dans Jira
+                      Open Incident in Jira
                     </Link>
                   </Inline>
 
@@ -583,43 +685,85 @@ const GlobalPageApp: React.FC = () => {
                   />
 
                   <LineageTable
+                    rawLotEvaluations={investigation.rawLotEvaluations}
                     palletEvaluations={investigation.palletEvaluations}
                     runEvaluations={investigation.runEvaluations}
+                    edges={investigation.edges}
                   />
 
                   <WhatIfSimulator investigation={investigation} />
+
+                  <DecisionSignOff
+                    investigation={investigation}
+                    onInvestigationUpdated={(updated, updatedIncidents) => {
+                      setInvestigation(updated);
+                      if (updatedIncidents) {
+                        setIncidents(updatedIncidents);
+                      }
+                    }}
+                  />
                 </Stack>
               ) : (
-                <EmptyState
-                  header="Aucune enquête LotLens active"
-                  description="Cliquez sur « Initialiser le scénario démo (Bobo-Dioulasso — Lot B17) » ci-dessus pour créer automatiquement un incident Jira, 4 vraies pages Confluence de registres et lancer votre première enquête."
-                  primaryAction={
-                    <LoadingButton
-                      appearance="primary"
-                      isLoading={isSeeding}
-                      isDisabled={projects.length === 0 || spaces.length === 0}
-                      onClick={handleSeedDemo}
-                    >
-                      Initialiser le scénario démo (Bobo-Dioulasso — Lot B17)
-                    </LoadingButton>
-                  }
-                />
+                <Box xcss={heroCardStyle}>
+                  <Stack space="space.200" alignInline="center">
+                    <Icon glyph="data-flow" label="" size="medium" color="color.icon.information" />
+                    <Heading size="medium">No active LotLens investigation yet</Heading>
+                    <Text color="color.text.subtle" align="center">
+                      Click &quot;Initialize Demo Scenario (SunPeak Plant #04 — Lot B17)&quot; for an
+                      instant 1-click walkthrough, or switch to &quot;Custom Investigation Builder&quot; to
+                      model your own factory or link existing Confluence pages.
+                    </Text>
+                    <Inline space="space.150" alignInline="center" shouldWrap>
+                      <LoadingButton
+                        appearance="primary"
+                        isLoading={isSeeding}
+                        isDisabled={projects.length === 0 || spaces.length === 0}
+                        onClick={handleSeedDemo}
+                      >
+                        Initialize Demo Scenario (SunPeak Plant #04 — Lot B17)
+                      </LoadingButton>
+                      <Button appearance="default" onClick={() => setActiveTab(1)}>
+                        Open Custom Investigation Builder
+                      </Button>
+                    </Inline>
+                  </Stack>
+                </Box>
               )}
             </Box>
           </TabPanel>
 
           <TabPanel>
             <Box paddingBlockStart="space.250">
+              <CustomInvestigationBuilder
+                projects={projects}
+                spaces={spaces}
+                defaultProjectKey={selectedProjectKey}
+                defaultSpaceId={selectedSpaceId}
+                onCreated={(seed, inv, updatedIncidents) => {
+                  setInvestigation(inv);
+                  setSelectedIssueKey(seed.incidentIssueKey);
+                  setIncidents(updatedIncidents);
+                  setStatusNotice(
+                    `Custom investigation ${seed.incidentIssueKey} created for ${inv.factoryName} (${inv.productName}).`
+                  );
+                  setActiveTab(0);
+                }}
+              />
+            </Box>
+          </TabPanel>
+
+          <TabPanel>
+            <Box paddingBlockStart="space.250">
               <Box xcss={tableOuterStyle}>
-                <DynamicTable
-                  head={incidentHead}
-                  rows={incidentRows}
-                  emptyView={
-                    <Text>
-                      Aucun incident enregistré dans Forge Storage pour le moment.
+                {incidentRows.length > 0 ? (
+                  <DynamicTable head={incidentHead} rows={incidentRows} />
+                ) : (
+                  <Box padding="space.200">
+                    <Text color="color.text.subtle">
+                      No quality investigations stored in Forge Storage yet.
                     </Text>
-                  }
-                />
+                  </Box>
+                )}
               </Box>
             </Box>
           </TabPanel>
@@ -629,86 +773,73 @@ const GlobalPageApp: React.FC = () => {
               <Stack space="space.200">
                 <Box xcss={heroCardStyle}>
                   <Stack space="space.150">
-                    <Heading size="small">Scénario de démonstration en direct (5 minutes)</Heading>
+                    <Heading size="small">Atlassian Rovo Agent &amp; MCP Server (`rovo:mcp`)</Heading>
+                    <Text size="small" color="color.text.subtle">
+                      LotLens exposes its deterministic traceability engine to both the native{' '}
+                      <Code>LotLens Investigator</Code> Rovo Agent and external MCP clients (Claude
+                      Desktop, Cursor, Rovo Studio) via Atlassian Remote MCP — with zero paid Forge LLM calls.
+                    </Text>
+                    <CodeBlock language="text" text={MCP_ENDPOINT_URL} />
+                    <Box xcss={tableOuterStyle}>
+                      <DynamicTable head={mcpToolsHead} rows={mcpToolsRows} />
+                    </Box>
+                  </Stack>
+                </Box>
+
+                <Box xcss={heroCardStyle}>
+                  <Stack space="space.150">
+                    <Heading size="small">End-to-End Judge Walkthrough (5 Minutes)</Heading>
                     <List type="ordered">
                       <ListItem>
                         <Text>
-                          Cliquez sur <Code>Initialiser le scénario démo (Bobo-Dioulasso — Lot B17)</Code> :
-                          LotLens crée un vrai ticket Jira d’incident et 4 vraies pages Confluence
-                          (RUN-L1-AM = B17, RUN-L1-PM = [MANQUANT], RUN-L2-AM = B16, RUN-L2-PM = [MANQUANT]).
+                          Click <Code>Initialize Demo Scenario (SunPeak Plant #04 — Lot B17)</Code>:
+                          LotLens creates a real Jira incident and 4 real Confluence production logs
+                          (RUN-L1-AM = B17, RUN-L1-PM = [MISSING], RUN-L2-AM = B16, RUN-L2-PM = [MISSING]).
                         </Text>
                       </ListItem>
                       <ListItem>
                         <Text>
-                          Observez le classement VOI : <Code>EV-L1-PM</Code> arrive #1 car la palette
-                          <Code>PAL-02</Code> (2 500 btl, Ouagadougou) part dans moins de 4h et la
-                          palette mixte <Code>PAL-05</Code> (2 000 btl, Abidjan) dépend de ce lot.
+                          Inspect the <Code>Visual DAG Flow</Code> and VOI ranking: <Code>EV-L1-PM</Code>{' '}
+                          wins #1 (<Code>VOI = 6600</Code> vs <Code>3800</Code>) because <Code>PAL-02</Code>{' '}
+                          (2,500 btl, Miami Express) ships in under 4 hours and <Code>PAL-05</Code> is a
+                          mixed pallet combining 3 shifts.
                         </Text>
                       </ListItem>
                       <ListItem>
                         <Text>
-                          Testez le simulateur <Code>What-If</Code> (<Code>B16</Code> vs <Code>B17</Code>)
-                          pour visualiser la bascule instantanée de la palette mixte <Code>PAL-05</Code>.
+                          Test the <Code>What-If Simulator</Code> (<Code>B16</Code> vs <Code>B17</Code>) to
+                          see mixed pallet <Code>PAL-05</Code> flip immediately under the precautionary rule
+                          and watch the remaining proof&apos;s VOI recalculate dynamically.
                         </Text>
                       </ListItem>
                       <ListItem>
                         <Text>
-                          Cliquez sur <Code>Demander cette preuve</Code> : LotLens interroge Atlassian
-                          Teamwork Graph (avec fallback Confluence/Jira documenté) et crée un vrai ticket
-                          Jira de vérification assigné avec lien direct vers la page Confluence.
+                          Click <Code>Request This Proof (Create Jira Ticket)</Code>: LotLens queries
+                          Atlassian Teamwork Graph (<Code>atlassianUserContent</Code>,{' '}
+                          <Code>atlassianTeamsBySpace</Code>, <Code>atlassianTeamMembers</Code>,{' '}
+                          <Code>jiraWorkItemHierarchy</Code>) and creates a real linked Jira ticket assigned
+                          to the proof owner with a direct link to the Confluence page.
                         </Text>
                       </ListItem>
                       <ListItem>
                         <Text>
-                          Ouvrez la vraie page Confluence de <Code>RUN-L1-PM</Code>, remplacez
-                          <Code>[MANQUANT]</Code> par <Code>B16</Code> (ou <Code>B17</Code>), publiez,
-                          puis cliquez sur <Code>Réanalyser</Code> : le graphe et les économies de rappel
-                          se recalculent en direct.
+                          Open the real Confluence log for <Code>RUN-L1-PM</Code>, replace{' '}
+                          <Code>[MISSING]</Code> with <Code>B16</Code> (or <Code>B17</Code>), publish, and
+                          click <Code>Re-analyze Live</Code> to watch recall costs and pallet statuses update
+                          in real time — then record a signed decision in <Code>Decision Sign-Off</Code> to
+                          post a permanent ADF audit comment on Jira.
                         </Text>
                       </ListItem>
                       <ListItem>
                         <Text>
-                          Interrogez l’agent <Code>LotLens Investigator</Code> dans Rovo Chat (ou via
-                          le serveur MCP <Code>lotlens-mcp</Code>) : les 4 actions déterministes fonctionnent
-                          sans aucun coût Forge LLM.
+                          Try <Code>Custom Investigation Builder</Code> to create your own industry scenario
+                          or link existing Confluence pages from your space, and ask{' '}
+                          <Code>LotLens Investigator</Code> in Rovo Chat.
                         </Text>
                       </ListItem>
                     </List>
                   </Stack>
                 </Box>
-
-                <SectionMessage
-                  appearance="information"
-                  title="Architecture technique & garanties"
-                >
-                  <List type="unordered">
-                    <ListItem>
-                      <Text>
-                        Moteur TypeScript déterministe pur : propagation tri-états sur DAG (règle de
-                        précaution CONFIRMED &gt; UNCERTAIN &gt; CLEARED) + Value of Information pondérée
-                        par l’urgence d’expédition.
-                      </Text>
-                    </ListItem>
-                    <ListItem>
-                      <Text>
-                        Zéro Forge LLM payant : toute l’intelligence mathématique tourne dans Forge Node.js
-                        et expose 4 actions natives pour <Code>rovo:agent</Code> et <Code>rovo:mcp</Code>.
-                      </Text>
-                    </ListItem>
-                    <ListItem>
-                      <Text>
-                        Teamwork Graph réel : requêtes GraphQL curées (<Code>atlassianUserContent</Code>,{' '}
-                        <Code>atlassianTeamsBySpace</Code>) via <Code>api.asUser().requestTeamworkGraph</Code> avec
-                        fallback gracieux sur l’historique de versions Confluence v2 et Jira v3.
-                      </Text>
-                    </ListItem>
-                    <ListItem>
-                      <Text>
-                        Contrôle humain permanent : LotLens ne déclenche jamais de rappel produit automatiquement.
-                      </Text>
-                    </ListItem>
-                  </List>
-                </SectionMessage>
               </Stack>
             </Box>
           </TabPanel>
@@ -720,6 +851,8 @@ const GlobalPageApp: React.FC = () => {
 
 ForgeReconciler.render(
   <React.StrictMode>
-    <GlobalPageApp />
+    <ErrorBoundary>
+      <GlobalPageApp />
+    </ErrorBoundary>
   </React.StrictMode>
 );

@@ -5,6 +5,9 @@ import {
   OwnerInfo,
   ParsedConfluenceRecord,
   RankedMissingEvidence,
+  TeamworkGraphContext,
+  TeamworkGraphLinkedIssue,
+  TeamworkGraphTeamInfo,
 } from '../types/graph';
 import { getConfluencePageVersions } from './confluenceService';
 import {
@@ -32,115 +35,59 @@ interface TwgTeamEdge {
   node?: {
     id?: string;
     displayName?: string;
-    name?: string;
   } | null;
 }
 
-interface TwgProbeResult {
+interface TwgTeamMemberEdge {
+  node?: {
+    id?: string;
+    name?: string;
+    email?: string;
+  } | null;
+}
+
+interface TwgWorkItemEdge {
+  node?: {
+    id?: string;
+    key?: string;
+    summary?: string;
+    status?: { name?: string };
+    issueType?: { name?: string };
+  } | null;
+}
+
+interface TwgSpaceAndJiraContext {
+  queriesExecuted: string[];
+  connectedTeam?: TeamworkGraphTeamInfo;
+  linkedJiraWorkItems: TeamworkGraphLinkedIssue[];
+  diagnostics: string[];
+}
+
+interface TwgUserPageProbe {
   executed: boolean;
   matchedOnPage: boolean;
-  matchedOnSpaceTeam: boolean;
-  teamName?: string;
   signals: string[];
   fallbackReason?: string;
 }
 
 /**
- * Executes real Atlassian Teamwork Graph GraphQL curated queries via
- * `api.asUser().requestTeamworkGraph(...)`.
- *
- * Uses official curated queries (`atlassianUserContent` and `atlassianTeamsBySpace`)
- * to verify user-to-Confluence-page ownership/activity and team ownership in the graph.
- * Fails gracefully with an explicit diagnostic reason when TWG Preview is disabled,
- * permissions are not granted, or newly created pages have not yet been indexed.
+ * Executes real Atlassian Teamwork Graph GraphQL curated queries across Confluence Spaces,
+ * Atlassian Teams, Team Members, and Jira Work Item Hierarchy:
+ * - `atlassianTeamsBySpace` (scopes: read:graph:space:confluence, read:graph:team:atlassian)
+ * - `atlassianTeamMembers` (scopes: read:graph:team:atlassian, read:graph:user:atlassian)
+ * - `jiraWorkItemHierarchy` (scope: read:graph:issue:jira)
  */
-async function queryTeamworkGraphSignals(params: {
-  candidateAccountId?: string;
-  pageId?: string;
-  spaceId?: string;
+async function querySpaceAndJiraTeamworkGraph(params: {
   cloudId?: string;
-}): Promise<TwgProbeResult> {
-  const signals: string[] = [];
-  let executed = false;
-  let matchedOnPage = false;
-  let matchedOnSpaceTeam = false;
-  let teamName: string | undefined;
-  const failureNotes: string[] = [];
+  spaceId?: string;
+  jiraIssueId?: string;
+}): Promise<TwgSpaceAndJiraContext> {
+  const queriesExecuted: string[] = [];
+  const diagnostics: string[] = [];
+  const linkedJiraWorkItems: TeamworkGraphLinkedIssue[] = [];
+  let connectedTeam: TeamworkGraphTeamInfo | undefined;
 
-  // 1. Curated Query: atlassianUserContent (checks recent CREATED / WATCHED / MENTIONED Confluence pages)
-  if (params.candidateAccountId) {
-    const userAri = `ari:cloud:identity::user/${params.candidateAccountId}`;
-    const userContentQuery = `
-      query LotLensUserContent($userId: ID!, $since: String!) {
-        atlassianUserContent(
-          userId: $userId
-          roles: [CREATED, WATCHED, MENTIONED]
-          since: $since
-          first: 25
-        ) {
-          edges {
-            node {
-              __typename
-              ... on ConfluencePage {
-                id
-                title
-              }
-            }
-          }
-        }
-      }
-    `;
-
-    try {
-      executed = true;
-      const resp = await api.asUser().requestTeamworkGraph(userContentQuery, {
-        userId: userAri,
-        since: 'P30D',
-      });
-
-      if (resp.ok) {
-        const payload = (await resp.json()) as GraphQLPayload;
-        if (payload.errors && payload.errors.length > 0) {
-          failureNotes.push(
-            `TWG atlassianUserContent: ${payload.errors[0].message ?? 'erreur GraphQL'}`
-          );
-        } else {
-          const connection = payload.data?.atlassianUserContent as
-            | { edges?: TwgUserContentEdge[] }
-            | undefined;
-          const edges = connection?.edges ?? [];
-          const matchingEdge = edges.find((edge) => {
-            const nodeId = edge.node?.id ?? '';
-            return Boolean(params.pageId && nodeId.endsWith(`/${params.pageId}`));
-          });
-          if (matchingEdge?.node) {
-            matchedOnPage = true;
-            signals.push(
-              `Teamwork Graph (atlassianUserContent) confirme la relation active avec la page Confluence « ${matchingEdge.node.title ?? params.pageId} ».`
-            );
-          } else if (edges.length > 0) {
-            signals.push(
-              `Teamwork Graph interrogé (${edges.length} contenus récents analysés ; page ${params.pageId ?? 'n/a'} non encore indexée).`
-            );
-            failureNotes.push(
-              'Page Confluence créée récemment, en attente d’indexation asynchrone dans Teamwork Graph.'
-            );
-          } else {
-            failureNotes.push(
-              'Aucun lien utilisateur-page retourné par atlassianUserContent (indexation en cours ou périmètre restreint).'
-            );
-          }
-        }
-      } else {
-        failureNotes.push(`Teamwork Graph HTTP ${resp.status} sur atlassianUserContent.`);
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      failureNotes.push(`Teamwork Graph indisponible (${msg.slice(0, 120)}).`);
-    }
-  }
-
-  // 2. Curated Query: atlassianTeamsBySpace (discovers owning Atlassian Team linked to the Confluence space)
+  // Query 1: atlassianTeamsBySpace -> discovers owning Atlassian Team linked to the Confluence space
   if (params.cloudId && params.spaceId) {
     const spaceAri = `ari:cloud:confluence:${params.cloudId}:space/${params.spaceId}`;
     const teamsBySpaceQuery = `
@@ -157,47 +104,283 @@ async function queryTeamworkGraphSignals(params: {
     `;
 
     try {
-      executed = true;
-      const resp = await api.asUser().requestTeamworkGraph(teamsBySpaceQuery, {
-        spaceAri,
-      });
+      queriesExecuted.push('atlassianTeamsBySpace');
+      const resp = await api.asUser().requestTeamworkGraph(teamsBySpaceQuery, { spaceAri });
       if (resp.ok) {
         const payload = (await resp.json()) as GraphQLPayload;
-        if (!payload.errors?.length) {
-          const connection = payload.data?.atlassianTeamsBySpace as
+        if (payload.errors?.length) {
+          diagnostics.push(
+            `atlassianTeamsBySpace: ${payload.errors[0].message ?? 'GraphQL error'}`
+          );
+        } else {
+          const conn = payload.data?.atlassianTeamsBySpace as
             | { edges?: TwgTeamEdge[] }
             | undefined;
-          const firstTeam = connection?.edges?.find((e) => e.node?.displayName)?.node;
-          if (firstTeam?.displayName) {
-            matchedOnSpaceTeam = true;
-            teamName = firstTeam.displayName;
-            signals.push(
-              `Teamwork Graph (atlassianTeamsBySpace) rattache l'espace Confluence à l'équipe « ${firstTeam.displayName} ».`
+          const teamNode = conn?.edges?.find((e) => e.node?.id && e.node?.displayName)?.node;
+          if (teamNode?.id && teamNode.displayName) {
+            const members: Array<{ displayName: string; email?: string }> = [];
+
+            // Query 2: atlassianTeamMembers -> retrieves members of the owning Atlassian Team
+            try {
+              queriesExecuted.push('atlassianTeamMembers');
+              const membersQuery = `
+                query LotLensTeamMembers($teamAri: ID!) {
+                  atlassianTeamMembers(teamAri: $teamAri, first: 15) {
+                    edges {
+                      node {
+                        ... on AtlassianUser {
+                          id
+                          name
+                          email
+                        }
+                      }
+                    }
+                  }
+                }
+              `;
+              const mResp = await api
+                .asUser()
+                .requestTeamworkGraph(membersQuery, { teamAri: teamNode.id });
+              if (mResp.ok) {
+                const mPayload = (await mResp.json()) as GraphQLPayload;
+                const mConn = mPayload.data?.atlassianTeamMembers as
+                  | { edges?: TwgTeamMemberEdge[] }
+                  | undefined;
+                for (const edge of mConn?.edges ?? []) {
+                  if (edge.node?.name) {
+                    members.push({
+                      displayName: edge.node.name,
+                      email: edge.node.email,
+                    });
+                  }
+                }
+              }
+            } catch {
+              // Non-blocking enrichment
+            }
+
+            connectedTeam = {
+              id: teamNode.id,
+              displayName: teamNode.displayName,
+              memberCount: members.length,
+              members,
+            };
+            diagnostics.push(
+              `Teamwork Graph linked this Confluence space to team "${teamNode.displayName}" (${members.length} member(s)).`
+            );
+          } else {
+            diagnostics.push(
+              'atlassianTeamsBySpace executed: no Atlassian Team is explicitly linked to this Confluence space yet.'
             );
           }
         }
+      } else {
+        diagnostics.push(`atlassianTeamsBySpace returned HTTP ${resp.status}.`);
       }
-    } catch {
-      // Non-blocking secondary enrichment query
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      diagnostics.push(`atlassianTeamsBySpace unavailable (${msg.slice(0, 100)}).`);
+    }
+  }
+
+  // Query 3: jiraWorkItemHierarchy -> traverses linked & child verification tickets in Teamwork Graph
+  if (params.cloudId && params.jiraIssueId) {
+    const workItemAri = `ari:cloud:jira:${params.cloudId}:issue/${params.jiraIssueId}`;
+    const seenKeys = new Set<string>();
+
+    for (const relationship of ['LINKED', 'CHILD'] as const) {
+      const hierarchyQuery = `
+        query LotLensJiraHierarchy($workItemId: ID!) {
+          jiraWorkItemHierarchy(
+            id: $workItemId
+            relationship: ${relationship}
+            first: 10
+          ) {
+            edges {
+              node {
+                ... on JiraWorkItem {
+                  id
+                  key
+                  summary
+                  status {
+                    name
+                  }
+                  issueType {
+                    name
+                  }
+                }
+              }
+            }
+          }
+        }
+      `;
+
+      try {
+        if (!queriesExecuted.includes('jiraWorkItemHierarchy')) {
+          queriesExecuted.push('jiraWorkItemHierarchy');
+        }
+        const resp = await api
+          .asUser()
+          .requestTeamworkGraph(hierarchyQuery, { workItemId: workItemAri });
+        if (resp.ok) {
+          const payload = (await resp.json()) as GraphQLPayload;
+          if (!payload.errors?.length) {
+            const conn = payload.data?.jiraWorkItemHierarchy as
+              | { edges?: TwgWorkItemEdge[] }
+              | undefined;
+            for (const edge of conn?.edges ?? []) {
+              const item = edge.node;
+              if (item?.key && !seenKeys.has(item.key)) {
+                seenKeys.add(item.key);
+                linkedJiraWorkItems.push({
+                  key: item.key,
+                  summary: item.summary ?? item.key,
+                  status: item.status?.name,
+                  issueType: item.issueType?.name,
+                  relationship,
+                });
+              }
+            }
+          }
+        }
+      } catch {
+        // Non-blocking hierarchy lookup
+      }
+    }
+
+    if (linkedJiraWorkItems.length > 0) {
+      diagnostics.push(
+        `jiraWorkItemHierarchy discovered ${linkedJiraWorkItems.length} connected Jira work item(s) in Teamwork Graph.`
+      );
     }
   }
 
   return {
-    executed,
-    matchedOnPage,
-    matchedOnSpaceTeam,
-    teamName,
-    signals,
-    fallbackReason: failureNotes.length > 0 ? failureNotes.join(' ') : undefined,
+    queriesExecuted,
+    connectedTeam,
+    linkedJiraWorkItems,
+    diagnostics,
   };
 }
 
 /**
+ * Query 4: `atlassianUserContent` -> verifies live user-to-Confluence-page contribution signals
+ * via `api.asUser().requestTeamworkGraph(...)`.
+ */
+async function queryUserPageSignal(params: {
+  candidateAccountId?: string;
+  pageId?: string;
+}): Promise<TwgUserPageProbe> {
+  const signals: string[] = [];
+  if (!params.candidateAccountId) {
+    return {
+      executed: false,
+      matchedOnPage: false,
+      signals,
+      fallbackReason: 'No candidate Atlassian accountId available to query atlassianUserContent.',
+    };
+  }
+
+  const userAri = `ari:cloud:identity::user/${params.candidateAccountId}`;
+  const userContentQuery = `
+    query LotLensUserContent($userId: ID!, $since: String!) {
+      atlassianUserContent(
+        userId: $userId
+        roles: [CREATED, WATCHED, MENTIONED]
+        since: $since
+        first: 25
+      ) {
+        edges {
+          node {
+            __typename
+            ... on ConfluencePage {
+              id
+              title
+            }
+          }
+        }
+      }
+    }
+  `;
+
+  try {
+    const resp = await api.asUser().requestTeamworkGraph(userContentQuery, {
+      userId: userAri,
+      since: 'P30D',
+    });
+
+    if (!resp.ok) {
+      return {
+        executed: true,
+        matchedOnPage: false,
+        signals,
+        fallbackReason: `Teamwork Graph atlassianUserContent returned HTTP ${resp.status}.`,
+      };
+    }
+
+    const payload = (await resp.json()) as GraphQLPayload;
+    if (payload.errors?.length) {
+      return {
+        executed: true,
+        matchedOnPage: false,
+        signals,
+        fallbackReason: `Teamwork Graph GraphQL notice: ${payload.errors[0].message ?? 'query error'}.`,
+      };
+    }
+
+    const conn = payload.data?.atlassianUserContent as
+      | { edges?: TwgUserContentEdge[] }
+      | undefined;
+    const edges = conn?.edges ?? [];
+    const matchingEdge = edges.find((edge) => {
+      const nodeId = edge.node?.id ?? '';
+      return Boolean(params.pageId && nodeId.endsWith(`/${params.pageId}`));
+    });
+
+    if (matchingEdge?.node) {
+      signals.push(
+        `Teamwork Graph (atlassianUserContent) verified active ownership of Confluence page "${matchingEdge.node.title ?? params.pageId}".`
+      );
+      return { executed: true, matchedOnPage: true, signals };
+    }
+
+    if (edges.length > 0) {
+      signals.push(
+        `Teamwork Graph queried (${edges.length} recent content edges analyzed; newly created page ${params.pageId ?? 'n/a'} is still indexing).`
+      );
+      return {
+        executed: true,
+        matchedOnPage: false,
+        signals,
+        fallbackReason:
+          'Confluence page was recently created and is awaiting asynchronous Teamwork Graph indexing; resolved via Confluence REST v2 version history.',
+      };
+    }
+
+    return {
+      executed: true,
+      matchedOnPage: false,
+      signals,
+      fallbackReason:
+        'No indexed user-page edge returned yet by atlassianUserContent; resolved via Confluence REST v2 version history.',
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      executed: true,
+      matchedOnPage: false,
+      signals,
+      fallbackReason: `Teamwork Graph unavailable (${msg.slice(0, 120)}); using Confluence/Jira metadata fallback.`,
+    };
+  }
+}
+
+/**
  * Resolves the most credible owner of a missing production proof by combining:
- * 1. Real Atlassian Teamwork Graph GraphQL queries (`atlassianUserContent` + `atlassianTeamsBySpace`),
+ * 1. Real Atlassian Teamwork Graph GraphQL queries (`atlassianUserContent`, `atlassianTeamsBySpace`, `atlassianTeamMembers`),
  * 2. Confluence REST API v2 page version history & author metadata (documented fallback),
  * 3. Jira incident assignee / reporter context (secondary fallback),
- * 4. Operator hint extracted from the Confluence production log (tertiary fallback).
+ * 4. Shop-floor shift lead hint extracted from the Confluence log (tertiary fallback).
  */
 export async function resolveProofOwner(params: {
   topology: IncidentTopology;
@@ -206,10 +389,10 @@ export async function resolveProofOwner(params: {
   cloudId?: string;
   cachedIssue?: JiraIssueSummary;
   cachedCurrentUser?: JiraUserSummary;
+  connectedTeam?: TeamworkGraphTeamInfo;
 }): Promise<OwnerInfo> {
-  const { topology, node, record, cloudId } = params;
+  const { topology, node, record, connectedTeam } = params;
 
-  // Gather candidate Atlassian accountId from Confluence page version / author metadata first
   let primaryAccountId = record?.lastUpdatedByAccountId ?? record?.authorAccountId;
   const versionSignals: string[] = [];
 
@@ -222,7 +405,7 @@ export async function resolveProofOwner(params: {
           primaryAccountId = latest.authorId;
         }
         versionSignals.push(
-          `Dernière version Confluence v${latest.number}${latest.createdAt ? ` (${latest.createdAt.slice(0, 16).replace('T', ' ')} UTC)` : ''}.`
+          `Latest Confluence version v${latest.number}${latest.createdAt ? ` (${latest.createdAt.slice(0, 16).replace('T', ' ')} UTC)` : ''}.`
         );
       }
     } catch {
@@ -254,15 +437,11 @@ export async function resolveProofOwner(params: {
     issueContext?.reporter?.accountId ??
     currentUser?.accountId;
 
-  // Step 1: Execute real Teamwork Graph GraphQL query
-  const twg = await queryTeamworkGraphSignals({
+  const pageProbe = await queryUserPageSignal({
     candidateAccountId,
     pageId: record?.pageId ?? node.confluencePageId,
-    spaceId: topology.confluenceSpaceId,
-    cloudId,
   });
 
-  // Resolve display profile for the candidate Atlassian account
   let resolvedUser: JiraUserSummary | null = null;
   if (candidateAccountId) {
     if (currentUser && currentUser.accountId === candidateAccountId) {
@@ -288,26 +467,32 @@ export async function resolveProofOwner(params: {
     record?.operatorMention ??
     (node.ownerHint ? `${node.ownerHint.role} (${node.ownerHint.department})` : undefined);
 
-  // Case A: Direct match confirmed in Atlassian Teamwork Graph
-  if ((twg.matchedOnPage || twg.matchedOnSpaceTeam) && resolvedUser) {
+  // Case A: Direct match confirmed via Atlassian Teamwork Graph (page edge or linked space team)
+  if ((pageProbe.matchedOnPage || Boolean(connectedTeam)) && resolvedUser) {
     return {
       accountId: resolvedUser.accountId,
       displayName: resolvedUser.displayName,
       email: resolvedUser.emailAddress,
-      role: twg.teamName
-        ? `${twg.teamName}${operatorRole ? ` · ${operatorRole}` : ''}`
+      role: connectedTeam
+        ? `${connectedTeam.displayName}${operatorRole ? ` · ${operatorRole}` : ''}`
         : operatorRole,
       source: 'TEAMWORK_GRAPH',
-      confidence: twg.matchedOnPage ? 'HIGH' : 'MEDIUM',
-      rationale: twg.matchedOnPage
-        ? `Confirmé via Atlassian Teamwork Graph comme contributeur actif du registre ${node.code}.`
-        : `Identifié via Atlassian Teamwork Graph (équipe « ${twg.teamName} » liée à l'espace Confluence).`,
-      signals: [...twg.signals, ...versionSignals],
+      confidence: pageProbe.matchedOnPage ? 'HIGH' : 'MEDIUM',
+      rationale: pageProbe.matchedOnPage
+        ? `Confirmed via Atlassian Teamwork Graph as active contributor on log ${node.code}.`
+        : `Identified via Atlassian Teamwork Graph (team "${connectedTeam?.displayName}" owns this Confluence space).`,
+      signals: [
+        ...pageProbe.signals,
+        ...(connectedTeam
+          ? [`Teamwork Graph team "${connectedTeam.displayName}" (${connectedTeam.memberCount} member(s)).`]
+          : []),
+        ...versionSignals,
+      ],
       twgQueryExecuted: true,
     };
   }
 
-  // Case B: Graceful Fallback #1 — Confluence page author / last editor metadata
+  // Case B: Documented Fallback #1 — Confluence REST v2 page author / last editor
   if (primaryAccountId && resolvedUser) {
     return {
       accountId: resolvedUser.accountId,
@@ -316,20 +501,20 @@ export async function resolveProofOwner(params: {
       role: operatorRole,
       source: 'CONFLUENCE_FALLBACK',
       confidence: 'HIGH',
-      rationale: `Dernier éditeur / auteur du registre Confluence ${node.code} (fallback documenté après requête Teamwork Graph).`,
+      rationale: `Last editor / author of Confluence production log ${node.code} (graceful fallback after live Teamwork Graph query).`,
       signals: [
-        ...twg.signals,
+        ...pageProbe.signals,
         ...versionSignals,
-        ...(operatorRole ? [`Rôle atelier indiqué dans le registre : ${operatorRole}.`] : []),
+        ...(operatorRole ? [`Shop-floor shift lead listed on page: ${operatorRole}.`] : []),
       ],
-      twgQueryExecuted: twg.executed,
+      twgQueryExecuted: pageProbe.executed,
       twgFallbackReason:
-        twg.fallbackReason ??
-        'Requête Teamwork Graph exécutée sans liaison indexée ; fallback sur les métadonnées Confluence v2.',
+        pageProbe.fallbackReason ??
+        'Teamwork Graph queried; fell back to Confluence v2 version metadata.',
     };
   }
 
-  // Case C: Graceful Fallback #2 — Jira incident assignee / reporter / current user
+  // Case C: Documented Fallback #2 — Jira incident assignee / reporter / active user
   if (resolvedUser) {
     return {
       accountId: resolvedUser.accountId,
@@ -338,75 +523,106 @@ export async function resolveProofOwner(params: {
       role: operatorRole,
       source: 'JIRA_FALLBACK',
       confidence: 'MEDIUM',
-      rationale: `Responsable Jira lié à l'incident ${topology.incidentIssueKey} (fallback après Teamwork Graph et Confluence).`,
+      rationale: `Jira contact linked to incident ${topology.incidentIssueKey} (fallback after Teamwork Graph & Confluence).`,
       signals: [
-        ...twg.signals,
-        `Ticket Jira parent ${topology.incidentIssueKey} utilisé comme contexte d'assignation.`,
-        ...(operatorRole ? [`Contact atelier indiqué dans le registre : ${operatorRole}.`] : []),
+        ...pageProbe.signals,
+        `Parent Jira incident ${topology.incidentIssueKey} used as assignment context.`,
+        ...(operatorRole ? [`Shift contact recorded in log: ${operatorRole}.`] : []),
       ],
-      twgQueryExecuted: twg.executed,
-      twgFallbackReason: twg.fallbackReason,
+      twgQueryExecuted: pageProbe.executed,
+      twgFallbackReason: pageProbe.fallbackReason,
     };
   }
 
-  // Case D: Graceful Fallback #3 — Operator hint from Confluence log or topology
+  // Case D: Documented Fallback #3 — Operator hint extracted from Confluence page
   return {
-    displayName: record?.operatorMention ?? node.ownerHint?.fallbackName ?? 'Responsable Ligne Production',
+    displayName: record?.operatorMention ?? node.ownerHint?.fallbackName ?? 'Production Line Supervisor',
     role: node.ownerHint ? `${node.ownerHint.role} — ${node.ownerHint.department}` : undefined,
     source: 'RECORD_HINT',
     confidence: 'LOW',
-    rationale: 'Identifié à partir du champ opérateur du registre de production.',
-    signals: [...twg.signals, 'Aucun accountId Atlassian résolu : assignation manuelle possible.'],
-    twgQueryExecuted: twg.executed,
-    twgFallbackReason: twg.fallbackReason,
+    rationale: 'Extracted from the Operator / Shift Lead field on the production log.',
+    signals: [...pageProbe.signals, 'No Atlassian accountId resolved; manual assignment supported.'],
+    twgQueryExecuted: pageProbe.executed,
+    twgFallbackReason: pageProbe.fallbackReason,
   };
 }
 
 /**
- * Resolves owners for all ranked missing evidence items in parallel while sharing
- * Jira issue & current user lookups to avoid redundant API calls.
+ * Resolves Teamwork Graph cross-product context (Space Teams, Team Members, Jira Hierarchy)
+ * and proof owners for all ranked missing evidence items in parallel.
  */
-export async function resolveOwnersForEvidenceList(params: {
+export async function resolveOwnersAndTeamworkGraphContext(params: {
   topology: IncidentTopology;
   rankedEvidence: RankedMissingEvidence[];
   recordsByNodeId: Record<string, ParsedConfluenceRecord>;
   cloudId?: string;
-}): Promise<Record<string, OwnerInfo>> {
+}): Promise<{
+  ownersByEvidenceId: Record<string, OwnerInfo>;
+  teamworkGraphContext: TeamworkGraphContext;
+}> {
   const { topology, rankedEvidence, recordsByNodeId, cloudId } = params;
-  if (rankedEvidence.length === 0) {
-    return {};
-  }
 
   const [cachedIssue, cachedCurrentUser] = await Promise.all([
     getJiraIssue(topology.incidentIssueKey).catch(() => undefined),
     getCurrentJiraUser().catch(() => undefined),
   ]);
 
+  const spaceAndJiraTwg = await querySpaceAndJiraTeamworkGraph({
+    cloudId,
+    spaceId: topology.confluenceSpaceId,
+    jiraIssueId: topology.incidentIssueId ?? cachedIssue?.id,
+  });
+
   const nodeById = new Map(topology.nodes.map((n) => [n.id, n]));
+  const ownersByEvidenceId: Record<string, OwnerInfo> = {};
 
-  const entries = await Promise.all(
-    rankedEvidence.map(async (ev) => {
-      const node = nodeById.get(ev.nodeId);
-      if (!node) {
-        return null;
+  if (rankedEvidence.length > 0) {
+    const entries = await Promise.all(
+      rankedEvidence.map(async (ev) => {
+        const node = nodeById.get(ev.nodeId);
+        if (!node) {
+          return null;
+        }
+        const owner = await resolveProofOwner({
+          topology,
+          node,
+          record: recordsByNodeId[ev.nodeId],
+          cloudId,
+          cachedIssue,
+          cachedCurrentUser,
+          connectedTeam: spaceAndJiraTwg.connectedTeam,
+        });
+        return [ev.evidenceId, owner] as const;
+      })
+    );
+
+    for (const entry of entries) {
+      if (entry) {
+        ownersByEvidenceId[entry[0]] = entry[1];
       }
-      const owner = await resolveProofOwner({
-        topology,
-        node,
-        record: recordsByNodeId[ev.nodeId],
-        cloudId,
-        cachedIssue,
-        cachedCurrentUser,
-      });
-      return [ev.evidenceId, owner] as const;
-    })
-  );
-
-  const result: Record<string, OwnerInfo> = {};
-  for (const entry of entries) {
-    if (entry) {
-      result[entry[0]] = entry[1];
     }
   }
-  return result;
+
+  const allOwners = Object.values(ownersByEvidenceId);
+  const queriesExecuted = Array.from(
+    new Set([
+      ...spaceAndJiraTwg.queriesExecuted,
+      ...(allOwners.some((o) => o.twgQueryExecuted) ? ['atlassianUserContent'] : []),
+    ])
+  );
+
+  const liveGraphMatches = allOwners.filter((o) => o.source === 'TEAMWORK_GRAPH').length;
+  const fallbackCount = allOwners.filter((o) => o.source !== 'TEAMWORK_GRAPH').length;
+
+  return {
+    ownersByEvidenceId,
+    teamworkGraphContext: {
+      queriesExecuted,
+      connectedTeam: spaceAndJiraTwg.connectedTeam,
+      linkedJiraWorkItems: spaceAndJiraTwg.linkedJiraWorkItems,
+      liveGraphMatches,
+      fallbackCount,
+      diagnostics: spaceAndJiraTwg.diagnostics,
+    },
+  };
 }
