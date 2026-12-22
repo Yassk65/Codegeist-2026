@@ -7,6 +7,10 @@ import {
   SeedDemoResult,
 } from '../types/graph';
 import {
+  buildCsvManifestTopology,
+  parseBatchManifestCsv,
+} from '../engine/csvManifest';
+import {
   createConfluencePage,
   listConfluencePagesInSpace,
   listConfluenceSpaces,
@@ -357,6 +361,7 @@ export function buildLinkedPagesTopology(params: {
   cleanLotCode: string;
   fieldKey: string;
   unitRecallCostUsd: number;
+  unitsPerRun?: number;
   confluenceSpaceId: string;
   confluenceSpaceKey?: string;
   confluenceSpaceName?: string;
@@ -366,6 +371,10 @@ export function buildLinkedPagesTopology(params: {
   const defectCode = params.defectiveLotCode.trim().toUpperCase();
   const cleanCode = params.cleanLotCode.trim().toUpperCase();
   const fieldKey = params.fieldKey.trim() || 'Cap Lot';
+  const unitsPerRun =
+    typeof params.unitsPerRun === 'number' && Number.isFinite(params.unitsPerRun) && params.unitsPerRun >= 100
+      ? Math.round(params.unitsPerRun)
+      : 3000;
 
   const rawNodes: GraphNode[] = [
     {
@@ -373,7 +382,7 @@ export function buildLinkedPagesTopology(params: {
       code: defectCode,
       label: `${params.supplierName} — Lot ${defectCode} (Flagged Defective)`,
       kind: 'RAW_LOT',
-      quantity: params.linkedPages.length * 1500,
+      quantity: Math.round(params.linkedPages.length * unitsPerRun * 0.5),
       unit: 'units',
       isDefectSource: true,
     },
@@ -382,7 +391,7 @@ export function buildLinkedPagesTopology(params: {
       code: cleanCode,
       label: `${params.supplierName} — Lot ${cleanCode} (Certified Clean)`,
       kind: 'RAW_LOT',
-      quantity: params.linkedPages.length * 3000,
+      quantity: params.linkedPages.length * unitsPerRun,
       unit: 'units',
       isClearedSource: true,
     },
@@ -393,7 +402,7 @@ export function buildLinkedPagesTopology(params: {
     code: `RUN-0${index + 1}`,
     label: page.title,
     kind: 'PRODUCTION_RUN',
-    quantity: 3000,
+    quantity: unitsPerRun,
     unit: 'bottles',
     line: `Line ${index + 1}`,
     shift: `Batch #${index + 1}`,
@@ -419,10 +428,12 @@ export function buildLinkedPagesTopology(params: {
     { urgency: 'LOW', dest: 'Reserve Buffer Storage (96h)', hours: 96 },
   ];
 
+  const hasMixed = runNodes.length >= 2;
+  const mixedShare = hasMixed ? Math.round(unitsPerRun * 0.2) : 0;
+  const directQty = unitsPerRun - mixedShare;
+
   runNodes.forEach((run, idx) => {
     const slot = urgencies[idx % urgencies.length];
-    const hasMixed = runNodes.length >= 2;
-    const directQty = hasMixed ? 2400 : 3000;
     const palletId = `PAL-0${idx + 1}`;
     palletNodes.push({
       id: palletId,
@@ -446,9 +457,9 @@ export function buildLinkedPagesTopology(params: {
     });
   });
 
-  if (runNodes.length >= 2) {
+  if (hasMixed) {
     const mixedId = `PAL-0${runNodes.length + 1}`;
-    const mixedQty = runNodes.length * 600;
+    const mixedQty = runNodes.length * mixedShare;
     palletNodes.push({
       id: mixedId,
       code: mixedId,
@@ -466,7 +477,7 @@ export function buildLinkedPagesTopology(params: {
         id: `E-${run.id}-${mixedId}`,
         from: run.id,
         to: mixedId,
-        quantity: 600,
+        quantity: mixedShare,
         relation: 'PACKAGING_OUTPUT',
         isTraceabilityCritical: true,
       });
@@ -697,6 +708,116 @@ export async function createCustomInvestigation(
     incidentIssueUrl = createdIssue.issueUrl;
   }
 
+  if (input.mode === 'CSV_IMPORT') {
+    const manifest = parseBatchManifestCsv(input.csvManifest ?? '');
+    const existingSpacePages = manifest.runs.some((r) => Boolean(r.confluencePageId))
+      ? await listConfluencePagesInSpace(chosenSpace.id, siteBaseUrl).catch(() => [])
+      : [];
+
+    const createdPages: SeedDemoResult['createdPages'] = [];
+    const pagesByRunCode: Record<string, { pageId: string; title: string; url: string }> = {};
+
+    for (let i = 0; i < manifest.runs.length; i++) {
+      const run = manifest.runs[i];
+      if (run.confluencePageId) {
+        const matched = existingSpacePages.find((p) => p.id === run.confluencePageId);
+        const pageUrl =
+          matched?.url ??
+          (siteBaseUrl
+            ? `${siteBaseUrl}/wiki/spaces/${chosenSpace.key}/pages/${run.confluencePageId}`
+            : `/wiki/pages/${run.confluencePageId}`);
+        pagesByRunCode[run.runCode] = {
+          pageId: run.confluencePageId,
+          title: matched?.title ?? `Production Log ${run.runCode}`,
+          url: pageUrl,
+        };
+        createdPages.push({
+          nodeId: run.runCode,
+          pageId: run.confluencePageId,
+          title: matched?.title ?? `Production Log ${run.runCode}`,
+          url: pageUrl,
+          isComplete: run.isComplete,
+        });
+        continue;
+      }
+
+      const blueprint: DemoProductionLogBlueprint = {
+        nodeId: run.runCode,
+        code: run.runCode,
+        titleSuffix: `${run.runCode} — ${productName}`,
+        line: `Run ${run.runCode}`,
+        shift: `Batch Shift #${i + 1}`,
+        quantity: run.totalQuantity,
+        capLotValue: run.lotValue,
+        isComplete: run.isComplete,
+        operatorName: run.operatorName,
+        operatorRole: 'Shift Production Lead',
+        notes: run.isComplete
+          ? `Imported from ERP/MES batch manifest with ${fieldKey} = ${run.lotValue}.`
+          : `Imported from ERP/MES batch manifest with missing ${fieldKey}. Verify shop-floor lot (${cleanLotCode} or ${defectiveLotCode}) directly in LotLens or Confluence.`,
+        priorDefectProbability: run.lotValue === defectiveLotCode ? 1.0 : run.isComplete ? 0.0 : 0.5,
+      };
+
+      const pageTitle = `[LotLens ${incidentIssueKey}] ${run.runCode} — ${productName}`;
+      const storageHtml = buildProductionLogStorageHtml(blueprint, incidentIssueKey, {
+        factoryName,
+        productName,
+        fieldKey,
+        cleanLotCode,
+        defectiveLotCode,
+      });
+
+      const created = await createConfluencePage({
+        spaceId: chosenSpace.id,
+        title: pageTitle,
+        storageHtml,
+        siteBaseUrl,
+      });
+
+      pagesByRunCode[run.runCode] = {
+        pageId: created.pageId,
+        title: created.title,
+        url: created.url,
+      };
+      createdPages.push({
+        nodeId: run.runCode,
+        pageId: created.pageId,
+        title: created.title,
+        url: created.url,
+        isComplete: run.isComplete,
+      });
+    }
+
+    const topology = buildCsvManifestTopology({
+      manifest,
+      incidentIssueKey,
+      incidentIssueId,
+      incidentTitle,
+      factoryName,
+      productName,
+      supplierName,
+      defectiveLotCode,
+      cleanLotCode,
+      fieldKey,
+      unitRecallCostUsd,
+      confluenceSpaceId: chosenSpace.id,
+      confluenceSpaceKey: chosenSpace.key,
+      confluenceSpaceName: chosenSpace.name,
+      pagesByRunCode,
+    });
+
+    await saveIncidentTopology(topology);
+
+    return {
+      incidentIssueKey,
+      incidentIssueUrl,
+      confluenceSpaceId: chosenSpace.id,
+      confluenceSpaceName: chosenSpace.name,
+      createdPages,
+      topology,
+    };
+  }
+
   if (input.mode === 'LINK_EXISTING_PAGES') {
     const requestedIds = (input.existingPageIds ?? []).filter(Boolean);
     if (requestedIds.length < 2) {
@@ -724,6 +845,7 @@ export async function createCustomInvestigation(
       cleanLotCode,
       fieldKey,
       unitRecallCostUsd,
+      unitsPerRun: input.unitsPerRun,
       confluenceSpaceId: chosenSpace.id,
       confluenceSpaceKey: chosenSpace.key,
       confluenceSpaceName: chosenSpace.name,

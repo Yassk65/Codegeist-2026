@@ -159,6 +159,15 @@ export interface QualityDecisionRecord {
   };
 }
 
+export interface PublishedAuditReportRef {
+  pageId: string;
+  title: string;
+  url: string;
+  publishedAt: string;
+  publishedByName: string;
+  jiraCommentId?: string;
+}
+
 export interface IncidentTopology {
   schemaVersion: number;
   incidentIssueKey: string;
@@ -181,6 +190,7 @@ export interface IncidentTopology {
   updatedAt: string;
   verificationTasks: Record<string, VerificationTaskRef>;
   decisions?: QualityDecisionRecord[];
+  auditReport?: PublishedAuditReportRef;
 }
 
 export interface NodeEvaluation {
@@ -295,6 +305,7 @@ export interface InvestigationResult {
   recordReadErrors: RecordReadError[];
   teamworkGraphContext?: TeamworkGraphContext;
   decisions: QualityDecisionRecord[];
+  auditReport?: PublishedAuditReportRef;
   humanDecisionNote: string;
 }
 
@@ -371,8 +382,10 @@ export interface CustomInvestigationInput {
   cleanLotCode: string;
   fieldKey: string;
   unitRecallCostUsd: number;
-  mode: 'GENERATE_LOGS' | 'LINK_EXISTING_PAGES';
+  mode: 'CSV_IMPORT' | 'GENERATE_LOGS' | 'LINK_EXISTING_PAGES';
   existingPageIds?: string[];
+  csvManifest?: string;
+  unitsPerRun?: number;
 }
 
 export interface SeedDemoResult {

@@ -1,4 +1,5 @@
 import { analyzeInvestigation } from '../engine/analyzer';
+import { deriveEvidenceId, normalizeLotCode } from '../engine/propagator';
 import { simulateSingleResolution } from '../engine/voiRanker';
 import {
   IncidentSummaryItem,
@@ -6,21 +7,30 @@ import {
   InvestigationResult,
   OwnerInfo,
   ParsedConfluenceRecord,
+  PublishedAuditReportRef,
   QualityDecisionRecord,
   QualityDecisionType,
   SimulationResult,
   VerificationTaskRef,
 } from '../types/graph';
-import { fetchAllProductionRecords } from '../services/confluenceService';
+import {
+  buildOfficialAuditReportHtml,
+  createConfluencePage,
+  fetchAllProductionRecords,
+  updateConfluenceProductionLot,
+} from '../services/confluenceService';
 import {
   createVerificationTaskIssue,
+  fetchLiveVerificationTasks,
   getCurrentJiraUser,
   getDecisionLabel,
+  postAuditReportLinkComment,
   postQualityDecisionAuditComment,
 } from '../services/jiraService';
 import {
   getActiveIncidentTopology,
   getIncidentTopology,
+  recordAuditReport,
   recordQualityDecision,
   recordVerificationTask,
   updateIncidentMetricsSnapshot,
@@ -140,18 +150,21 @@ export async function executeLiveInvestigation(params: {
     recordReadErrors: errors,
   });
 
-  const { ownersByEvidenceId, teamworkGraphContext } =
-    await resolveOwnersAndTeamworkGraphContext({
+  const [{ ownersByEvidenceId, teamworkGraphContext }, liveVerificationTasks] = await Promise.all([
+    resolveOwnersAndTeamworkGraphContext({
       topology,
       rankedEvidence: preliminary.rankedEvidence,
       recordsByNodeId,
       cloudId: params.cloudId,
-    });
+    }),
+    fetchLiveVerificationTasks(topology.verificationTasks),
+  ]);
 
   const investigation = analyzeInvestigation({
     topology,
     parsedRecords: records,
     ownersByEvidenceId,
+    verificationTasksOverride: liveVerificationTasks,
     teamworkGraphContext,
     recordReadErrors: errors,
   });
@@ -346,6 +359,141 @@ export async function executeUpdateEconomics(params: {
     strictIssueMatch: true,
   });
   return {
+    investigation: refreshed.investigation,
+    incidents: refreshed.incidents,
+  };
+}
+
+/**
+ * Writes a verified supplier lot code directly back to the real Confluence shift log page
+ * via Confluence REST API v2 (incrementing page version + adding an audit macro), then
+ * immediately re-analyzes the production DAG live.
+ */
+export async function executeRecordVerifiedProof(params: {
+  issueKey: string;
+  nodeId: string;
+  verifiedLotCode: string;
+  verificationNote?: string;
+  cloudId?: string;
+}): Promise<{
+  updatedPage: { pageId: string; title: string; url: string; versionNumber: number };
+  verifiedLotCode: string;
+  investigation: InvestigationResult;
+  incidents: IncidentSummaryItem[];
+}> {
+  const normalizedLot = normalizeLotCode(params.verifiedLotCode);
+  if (!normalizedLot) {
+    throw new Error(
+      'Please enter a valid verified lot code (e.g., B16, B17, S41) rather than a placeholder.'
+    );
+  }
+
+  const topology = await resolveTargetTopology(params.issueKey);
+  const targetNode = topology.nodes.find(
+    (n) =>
+      n.kind === 'PRODUCTION_RUN' &&
+      (n.id.toUpperCase() === params.nodeId.toUpperCase() ||
+        deriveEvidenceId(n.id).toUpperCase() === params.nodeId.toUpperCase())
+  );
+
+  if (!targetNode) {
+    throw new Error(`Production run "${params.nodeId}" was not found on ${topology.incidentIssueKey}.`);
+  }
+  if (!targetNode.confluencePageId) {
+    throw new Error(
+      `Production run "${targetNode.code}" has no linked Confluence page to update.`
+    );
+  }
+
+  const currentUser = await getCurrentJiraUser().catch(() => undefined);
+  const updatedPage = await updateConfluenceProductionLot({
+    pageId: targetNode.confluencePageId,
+    fieldKey: targetNode.expectedFieldKey ?? 'Cap Lot',
+    verifiedLotCode: normalizedLot,
+    verifiedByName: currentUser?.displayName ?? 'Quality Manager',
+    verificationNote: params.verificationNote?.trim() || undefined,
+    siteBaseUrl: currentUser?.siteBaseUrl,
+  });
+
+  const refreshed = await executeLiveInvestigation({
+    issueKey: topology.incidentIssueKey,
+    cloudId: params.cloudId,
+    strictIssueMatch: true,
+  });
+
+  return {
+    updatedPage,
+    verifiedLotCode: normalizedLot,
+    investigation: refreshed.investigation,
+    incidents: refreshed.incidents,
+  };
+}
+
+/**
+ * Publishes an official, compliance-ready Recall & Warehouse Quarantine Audit Report page
+ * to Confluence via REST API v2, links it in a Jira comment, and stores the reference in KVS.
+ */
+export async function executePublishAuditReport(params: {
+  issueKey: string;
+  cloudId?: string;
+}): Promise<{
+  auditReport: PublishedAuditReportRef;
+  investigation: InvestigationResult;
+  incidents: IncidentSummaryItem[];
+}> {
+  const [{ topology, investigation, siteBaseUrl }, currentUser] = await Promise.all([
+    executeLiveInvestigation({
+      issueKey: params.issueKey,
+      cloudId: params.cloudId,
+      strictIssueMatch: true,
+    }),
+    getCurrentJiraUser().catch(() => undefined),
+  ]);
+
+  const publishedByName = currentUser?.displayName ?? 'Quality Manager';
+  const publishedAt = new Date().toISOString();
+  const reportTitle = `[LotLens Audit Report — ${investigation.incidentIssueKey}] ${investigation.factoryName} — Lot ${investigation.defectiveLotCode}`;
+
+  const storageHtml = buildOfficialAuditReportHtml({
+    investigation,
+    publishedByName,
+    publishedAtIso: publishedAt,
+  });
+
+  const createdPage = await createConfluencePage({
+    spaceId: topology.confluenceSpaceId,
+    title: reportTitle,
+    storageHtml,
+    siteBaseUrl,
+  });
+
+  const jiraCommentId = await postAuditReportLinkComment({
+    issueKey: investigation.incidentIssueKey,
+    reportTitle: createdPage.title,
+    reportUrl: createdPage.url,
+    publishedByName,
+    investigation,
+  });
+
+  const auditReport: PublishedAuditReportRef = {
+    pageId: createdPage.pageId,
+    title: createdPage.title,
+    url: createdPage.url,
+    publishedAt,
+    publishedByName,
+    jiraCommentId,
+  };
+
+  await recordAuditReport(investigation.incidentIssueKey, auditReport);
+
+  const refreshed = await executeLiveInvestigation({
+    issueKey: investigation.incidentIssueKey,
+    cloudId: params.cloudId,
+    strictIssueMatch: true,
+  });
+
+  return {
+    auditReport,
     investigation: refreshed.investigation,
     incidents: refreshed.incidents,
   };

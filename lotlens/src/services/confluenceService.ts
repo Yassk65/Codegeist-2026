@@ -4,6 +4,7 @@ import {
   ConfluenceSpaceOption,
   GraphNode,
   IncidentTopology,
+  InvestigationResult,
   ParsedConfluenceRecord,
   RecordReadError,
 } from '../types/graph';
@@ -586,4 +587,246 @@ export async function getConfluencePageVersions(
     createdAt: v.createdAt,
     message: v.message,
   }));
+}
+
+function escapeStorageXml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+/**
+ * Pure XHTML updater for recording a verified lot code directly inside a Confluence Storage Format
+ * production log page, while appending a transparent timestamped LotLens verification audit block.
+ */
+export function applyVerifiedLotToStorageHtml(params: {
+  storageHtml: string;
+  fieldKey: string;
+  verifiedLotCode: string;
+  verifiedByName: string;
+  verificationNote?: string;
+  verifiedAtIso?: string;
+}): string {
+  const { storageHtml, fieldKey, verifiedLotCode, verifiedByName, verificationNote } = params;
+  const verifiedAt = (params.verifiedAtIso ?? new Date().toISOString())
+    .slice(0, 19)
+    .replace('T', ' ');
+  const normalizedTarget = normalizeFieldKey(fieldKey);
+  const candidateAliases = new Set([
+    normalizedTarget,
+    'cap lot',
+    'cap batch',
+    'bottle cap lot',
+    'component lot',
+    'input lot',
+    'supplier lot',
+    'lot code',
+    'lot bouchons',
+    'lot bouchon',
+  ]);
+
+  let replaced = false;
+  const updatedHtml = storageHtml.replace(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi, (fullRow, inner) => {
+    if (replaced) {
+      return fullRow;
+    }
+    const cellRegex = /(<t[hd]\b[^>]*>)([\s\S]*?)(<\/t[hd]>)/gi;
+    const matches: Array<{ full: string; open: string; body: string; close: string; index: number }> = [];
+    let m: RegExpExecArray | null = cellRegex.exec(inner);
+    while (m !== null) {
+      matches.push({
+        full: m[0],
+        open: m[1],
+        body: m[2],
+        close: m[3],
+        index: m.index,
+      });
+      m = cellRegex.exec(inner);
+    }
+
+    if (matches.length >= 2) {
+      const firstKey = normalizeFieldKey(stripStorageHtml(matches[0].body).replace(/:\s*$/, ''));
+      if (candidateAliases.has(firstKey)) {
+        replaced = true;
+        const second = matches[1];
+        const nextSecondCell = `${second.open}<code>${escapeStorageXml(verifiedLotCode)}</code>${second.close}`;
+        const updatedInner =
+          inner.slice(0, second.index) +
+          nextSecondCell +
+          inner.slice(second.index + second.full.length);
+        return fullRow.replace(inner, updatedInner);
+      }
+    }
+    return fullRow;
+  });
+
+  const auditMacro = `<ac:structured-macro ac:name="info"><ac:rich-text-body><p><strong>LotLens Shop-Floor Verification Recorded</strong> — <strong>${escapeStorageXml(fieldKey)}:</strong> <code>${escapeStorageXml(verifiedLotCode)}</code> · Verified by ${escapeStorageXml(verifiedByName)} at ${escapeStorageXml(verifiedAt)} UTC${verificationNote ? ` · Note: ${escapeStorageXml(verificationNote)}` : ''}.</p></ac:rich-text-body></ac:structured-macro>`;
+
+  if (replaced) {
+    return `${updatedHtml}${auditMacro}`;
+  }
+
+  // Fallback for free-form Confluence pages that did not contain a structured table row
+  const appendedTable = `<table><tbody><tr><th>Field</th><th>Value</th></tr><tr><td><strong>${escapeStorageXml(fieldKey)}</strong></td><td><code>${escapeStorageXml(verifiedLotCode)}</code></td></tr></tbody></table>`;
+  return `${updatedHtml}${appendedTable}${auditMacro}`;
+}
+
+/**
+ * Updates a real Confluence production log page via REST API v2 (`PUT /wiki/api/v2/pages/{id}`),
+ * writing the verified supplier lot code directly into the page and incrementing its Confluence version.
+ */
+export async function updateConfluenceProductionLot(params: {
+  pageId: string;
+  fieldKey: string;
+  verifiedLotCode: string;
+  verifiedByName: string;
+  verificationNote?: string;
+  siteBaseUrl?: string;
+}): Promise<{ pageId: string; title: string; url: string; versionNumber: number }> {
+  const getResp = await api
+    .asUser()
+    .requestConfluence(route`/wiki/api/v2/pages/${params.pageId}?body-format=storage`, {
+      headers: { Accept: 'application/json' },
+    });
+
+  if (!getResp.ok) {
+    const errText = await getResp.text();
+    throw new Error(
+      `Unable to read Confluence page ${params.pageId} before update (${getResp.status}): ${errText.slice(0, 220)}`
+    );
+  }
+
+  const currentPage = (await getResp.json()) as ConfluencePageApiResponse;
+  const currentVersion = currentPage.version?.number ?? 1;
+  const currentHtml = currentPage.body?.storage?.value ?? '';
+
+  const nextHtml = applyVerifiedLotToStorageHtml({
+    storageHtml: currentHtml,
+    fieldKey: params.fieldKey,
+    verifiedLotCode: params.verifiedLotCode,
+    verifiedByName: params.verifiedByName,
+    verificationNote: params.verificationNote,
+  });
+
+  const putResp = await api
+    .asUser()
+    .requestConfluence(route`/wiki/api/v2/pages/${params.pageId}`, {
+      method: 'PUT',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        id: currentPage.id,
+        status: 'current',
+        title: currentPage.title,
+        body: {
+          representation: 'storage',
+          value: nextHtml,
+        },
+        version: {
+          number: currentVersion + 1,
+          message: `LotLens: Verified ${params.fieldKey} = ${params.verifiedLotCode} (${params.verifiedByName})`,
+        },
+      }),
+    });
+
+  if (!putResp.ok) {
+    const errText = await putResp.text();
+    throw new Error(
+      `Failed to update Confluence page ${params.pageId} (${putResp.status}): ${errText.slice(0, 260)}`
+    );
+  }
+
+  const updated = (await putResp.json()) as ConfluencePageApiResponse;
+  return {
+    pageId: updated.id,
+    title: updated.title,
+    url: buildAbsoluteConfluenceUrl(params.siteBaseUrl, updated._links),
+    versionNumber: updated.version?.number ?? currentVersion + 1,
+  };
+}
+
+/**
+ * Generates an official, compliance-ready Recall & Warehouse Quarantine Audit Report in
+ * Confluence Storage Format (ISO 22000 / FDA / HACCP traceability dossier).
+ */
+export function buildOfficialAuditReportHtml(params: {
+  investigation: InvestigationResult;
+  publishedByName: string;
+  publishedAtIso?: string;
+}): string {
+  const { investigation, publishedByName } = params;
+  const m = investigation.metrics;
+  const publishedAt = (params.publishedAtIso ?? new Date().toISOString())
+    .slice(0, 19)
+    .replace('T', ' ');
+  const fmtN = (n: number) => (Number.isFinite(n) ? n.toLocaleString('en-US') : '0');
+  const fmtMoney = (n: number) =>
+    `$${(Number.isFinite(n) ? n : 0).toLocaleString('en-US', {
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 2,
+    })}`;
+
+  const palletAction = (status: string): string => {
+    if (status === 'CONFIRMED') {
+      return 'QUARANTINE & RECALL IMMEDIATELY';
+    }
+    if (status === 'UNCERTAIN') {
+      return 'HOLD PENDING LOG VERIFICATION';
+    }
+    return 'CLEARED — SAFE TO SHIP';
+  };
+
+  const palletRowsHtml = investigation.palletEvaluations
+    .map((p) => {
+      const mixedLabel = p.node.isMixedPallet ? ' (Mixed Pallet)' : '';
+      return `<tr><td><code>${escapeStorageXml(p.node.code)}</code>${mixedLabel}</td><td><strong>${escapeStorageXml(p.status)}</strong></td><td>${escapeStorageXml(palletAction(p.status))}</td><td>${fmtN(p.node.quantity)} units</td><td>${escapeStorageXml(p.node.urgency ?? 'LOW')}</td><td>${escapeStorageXml(p.node.destination ?? 'Warehouse')}</td></tr>`;
+    })
+    .join('');
+
+  const runRowsHtml = investigation.runEvaluations
+    .map((r) => {
+      const lotText = r.resolvedLotCode ? `<code>${escapeStorageXml(r.resolvedLotCode)}</code>` : '<strong>[MISSING]</strong>';
+      const versionText = r.record?.versionNumber ? `v${r.record.versionNumber}` : '—';
+      const linkHtml =
+        r.record?.pageUrl || r.node.confluencePageUrl
+          ? `<a href="${escapeStorageXml(r.record?.pageUrl || r.node.confluencePageUrl || '')}">${escapeStorageXml(r.record?.pageTitle || r.node.code)}</a>`
+          : escapeStorageXml(r.node.code);
+      return `<tr><td><code>${escapeStorageXml(r.node.code)}</code></td><td>${lotText}</td><td>${escapeStorageXml(r.status)}</td><td>${fmtN(r.node.quantity)} units</td><td>${versionText}</td><td>${linkHtml}</td></tr>`;
+    })
+    .join('');
+
+  const decisionsHtml =
+    investigation.decisions.length > 0
+      ? `<table><tbody><tr><th>Decision</th><th>Signed By</th><th>Timestamp (UTC)</th><th>Rationale</th></tr>${investigation.decisions
+          .map(
+            (d) =>
+              `<tr><td><strong>${escapeStorageXml(d.label)}</strong></td><td>${escapeStorageXml(d.decidedByName)}</td><td>${escapeStorageXml(d.decidedAt.slice(0, 19).replace('T', ' '))}</td><td>${escapeStorageXml(d.rationale || 'Verified against live Confluence logs.')}</td></tr>`
+          )
+          .join('')}</tbody></table>`
+      : `<p><em>No formal Quality Manager decision signed off yet. Complete verification and record sign-off in LotLens.</em></p>`;
+
+  return [
+    `<ac:structured-macro ac:name="${m.missingEvidenceCount === 0 ? 'info' : 'warning'}"><ac:rich-text-body><p><strong>LotLens Official Traceability &amp; Warehouse Quarantine Dossier</strong> — Jira Incident <code>${escapeStorageXml(investigation.incidentIssueKey)}</code> · Generated by ${escapeStorageXml(publishedByName)} at ${escapeStorageXml(publishedAt)} UTC.</p></ac:rich-text-body></ac:structured-macro>`,
+    `<h2>1. Incident &amp; Recall Scope Summary</h2>`,
+    `<table><tbody>`,
+    `<tr><th>Parameter</th><th>Value</th></tr>`,
+    `<tr><td>Facility / Plant</td><td>${escapeStorageXml(investigation.factoryName)}</td></tr>`,
+    `<tr><td>Product</td><td>${escapeStorageXml(investigation.productName)}</td></tr>`,
+    `<tr><td>Supplier &amp; Defective Lot</td><td>${escapeStorageXml(investigation.supplierName)} — <code>${escapeStorageXml(investigation.defectiveLotCode)}</code></td></tr>`,
+    `<tr><td>Confirmed Recall Scope</td><td><strong>${fmtN(m.confirmedBottles)} units</strong> (${m.confirmedPallets} pallets) · Recall cost: <strong>${fmtMoney(m.confirmedRecallCostUsd)}</strong></td></tr>`,
+    `<tr><td>Uncertain / On Hold Scope</td><td><strong>${fmtN(m.uncertainBottles)} units</strong> (${m.uncertainPallets} pallets) · Avoidable exposure: <strong>${fmtMoney(m.avoidableRecallCostUsd)}</strong></td></tr>`,
+    `<tr><td>Cleared / Safe to Release</td><td><strong>${fmtN(m.clearedBottles)} units</strong> (${m.clearedPallets} pallets) · Recall savings: <strong>${fmtMoney(m.alreadySavedCostUsd)}</strong> vs. ${fmtMoney(m.blanketRecallCostUsd)} blanket recall</td></tr>`,
+    `<tr><td>Confluence Log Completeness</td><td>${m.completeRecordsCount}/${m.totalRecordsCount} production logs verified</td></tr>`,
+    `</tbody></table>`,
+    `<h2>2. Warehouse Quarantine &amp; Dispatch Action Order</h2>`,
+    `<table><tbody><tr><th>Pallet</th><th>Status</th><th>Warehouse Instruction</th><th>Volume</th><th>Urgency</th><th>Destination</th></tr>${palletRowsHtml}</tbody></table>`,
+    `<h2>3. Production Shift Evidence Audit Trail</h2>`,
+    `<table><tbody><tr><th>Run</th><th>Verified Lot</th><th>Status</th><th>Volume</th><th>Log Version</th><th>Source Record</th></tr>${runRowsHtml}</tbody></table>`,
+    `<h2>4. Quality Manager Human-in-the-Loop Sign-Offs</h2>`,
+    decisionsHtml,
+  ].join('');
 }

@@ -2,6 +2,7 @@ import { kvs } from '@forge/kvs';
 import {
   IncidentSummaryItem,
   IncidentTopology,
+  PublishedAuditReportRef,
   QualityDecisionRecord,
   ScopeMetrics,
   VerificationTaskRef,
@@ -270,6 +271,25 @@ export async function updateTopologyEconomics(
     ...topology,
     unitRecallCostUsd: nextCost,
     nodes: updatedNodes,
+    updatedAt: new Date().toISOString(),
+  };
+
+  await saveIncidentTopology(updated);
+  return updated;
+}
+
+export async function recordAuditReport(
+  issueKey: string,
+  report: PublishedAuditReportRef
+): Promise<IncidentTopology | null> {
+  const topology = await getIncidentTopology(issueKey);
+  if (!topology) {
+    return null;
+  }
+
+  const updated: IncidentTopology = {
+    ...topology,
+    auditReport: report,
     updatedAt: new Date().toISOString(),
   };
 

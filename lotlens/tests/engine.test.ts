@@ -8,9 +8,16 @@ import {
 } from '../src/engine/propagator';
 import { rankMissingEvidence, simulateSingleResolution } from '../src/engine/voiRanker';
 import {
+  applyVerifiedLotToStorageHtml,
+  buildOfficialAuditReportHtml,
   extractLotCodeFromFieldValue,
   parseProductionRecordHtml,
 } from '../src/services/confluenceService';
+import {
+  buildCsvManifestTopology,
+  parseBatchManifestCsv,
+  SAMPLE_PHARMA_CSV,
+} from '../src/engine/csvManifest';
 import {
   buildLinkedPagesTopology,
   buildProductionLogStorageHtml,
@@ -479,5 +486,108 @@ describe('Confluence Storage Format Parser & Safety Edge Cases', () => {
     expect(fmtNum(Number.NaN)).toBe('0');
     expect(fmtUsd(null)).toBe('$0');
     expect(fmtUsd(8125)).toBe('$8,125');
+  });
+});
+
+describe('Hybrid Product Workflows — ERP/MES CSV Import, Confluence Write-Back & Audit Report', () => {
+  it('parses ERP/MES batch genealogy CSV with automatic mixed-pallet detection and runs full VOI', () => {
+    const manifest = parseBatchManifestCsv(SAMPLE_PHARMA_CSV);
+    expect(manifest.runs).toHaveLength(4);
+    expect(manifest.pallets).toHaveLength(5);
+    expect(manifest.mixedPalletCount).toBe(1);
+    expect(manifest.missingRunsCount).toBe(2);
+    expect(manifest.totalUnits).toBe(9000);
+
+    const mixed = manifest.pallets.find((p) => p.palletCode === 'PAL-105');
+    expect(mixed?.isMixedPallet).toBe(true);
+    expect(mixed?.totalQuantity).toBe(1500);
+    expect(mixed?.sourceRuns).toEqual(['RUN-A2', 'RUN-B1', 'RUN-B2']);
+
+    const topology = buildCsvManifestTopology({
+      manifest,
+      incidentIssueKey: 'PHARMA-77',
+      incidentTitle: 'NordicBio Seal Defect S42',
+      factoryName: 'NordicBio Pharma — Plant #02',
+      productName: 'Sterile Saline Vial 50mL',
+      supplierName: 'VialSeal Medical Ltd.',
+      defectiveLotCode: 'S42',
+      cleanLotCode: 'S41',
+      fieldKey: 'Seal Lot',
+      unitRecallCostUsd: 3.5,
+      confluenceSpaceId: 'space-pharma',
+      pagesByRunCode: {},
+    });
+
+    const parsedRecords: ParsedConfluenceRecord[] = manifest.runs.map((r) =>
+      makeRecord(r.runCode, r.isComplete ? r.lotValue : null)
+    );
+
+    const analysis = analyzeInvestigation({ topology, parsedRecords });
+    expect(analysis.metrics.totalBottles).toBe(9000);
+    expect(analysis.metrics.confirmedBottles).toBe(1800);
+    expect(analysis.metrics.clearedBottles).toBe(2000);
+    expect(analysis.metrics.uncertainBottles).toBe(5200);
+    expect(analysis.metrics.blanketRecallCostUsd).toBe(31500);
+    expect(analysis.rankedEvidence[0].nodeId).toBe('RUN-A2'); // CRITICAL Frankfurt airfreight + mixed PAL-105
+  });
+
+  it('supports semicolon-delimited CSV and rejects malformed quantities cleanly', () => {
+    const semiCsv = 'run;pallet;quantity;destination;urgency;lot_value;operator\nR1;P1;500;Dock A;CRITICAL;B17;Alice';
+    const parsed = parseBatchManifestCsv(semiCsv);
+    expect(parsed.totalUnits).toBe(500);
+    expect(parsed.runs[0].lotValue).toBe('B17');
+
+    expect(() => parseBatchManifestCsv('run,pallet,quantity\nR1,P1,-10')).toThrow(/invalid positive quantity/i);
+    expect(() => parseBatchManifestCsv('')).toThrow(/empty/i);
+  });
+
+  it('writes verified lot code back into Confluence XHTML cleanly and re-parses as PARSED_OK', () => {
+    const missingBlueprint = SUNPEAK_RUN_BLUEPRINTS.find((b) => b.nodeId === 'RUN-L1-PM')!;
+    const originalHtml = buildProductionLogStorageHtml(missingBlueprint, 'QUAL-17');
+    expect(parseProductionRecordHtml(originalHtml, 'Cap Lot').isMissing).toBe(true);
+
+    const updatedHtml = applyVerifiedLotToStorageHtml({
+      storageHtml: originalHtml,
+      fieldKey: 'Cap Lot',
+      verifiedLotCode: 'B16',
+      verifiedByName: 'Elena Rostova',
+      verificationNote: 'Verified on Line 1 floor binder',
+      verifiedAtIso: '2026-12-22T18:30:00Z',
+    });
+
+    const reParsed = parseProductionRecordHtml(updatedHtml, 'Cap Lot');
+    expect(reParsed.isMissing).toBe(false);
+    expect(reParsed.parseStatus).toBe('PARSED_OK');
+    expect(reParsed.resolvedLotCode).toBe('B16');
+    expect(updatedHtml).toContain('LotLens Shop-Floor Verification Recorded');
+    expect(updatedHtml).toContain('Elena Rostova');
+
+    // Also handles free-form Confluence pages without a pre-existing table
+    const freeFormUpdated = applyVerifiedLotToStorageHtml({
+      storageHtml: '<p>Shift handoff notes only.</p>',
+      fieldKey: 'Seal Lot',
+      verifiedLotCode: 'S41',
+      verifiedByName: 'QA Lead',
+    });
+    expect(parseProductionRecordHtml(freeFormUpdated, 'Seal Lot').resolvedLotCode).toBe('S41');
+  });
+
+  it('builds a compliance-ready Confluence Recall & Quarantine Audit Dossier HTML', () => {
+    const { topology, records } = buildBaselineScenario();
+    const analysis = analyzeInvestigation({ topology, parsedRecords: records });
+    const html = buildOfficialAuditReportHtml({
+      investigation: analysis,
+      publishedByName: 'Quality Director',
+      publishedAtIso: '2026-12-22T18:45:00Z',
+    });
+
+    expect(html).toContain('LotLens Official Traceability');
+    expect(html).toContain('QUAL-17');
+    expect(html).toContain('QUARANTINE &amp; RECALL IMMEDIATELY');
+    expect(html).toContain('HOLD PENDING LOG VERIFICATION');
+    expect(html).toContain('CLEARED — SAFE TO SHIP');
+    expect(html).toContain('PAL-05');
+    expect(html).toContain('(Mixed Pallet)');
+    expect(html).toContain('$15,000');
   });
 });

@@ -7,6 +7,7 @@ import {
   IncidentSummaryItem,
   InvestigationResult,
   JiraProjectOption,
+  PublishedAuditReportRef,
   QualityDecisionRecord,
   QualityDecisionType,
   SeedDemoInput,
@@ -30,7 +31,9 @@ import {
   executeCounterfactualSimulation,
   executeCreateVerificationTask,
   executeLiveInvestigation,
+  executePublishAuditReport,
   executeRecordQualityDecision,
+  executeRecordVerifiedProof,
   executeUpdateEconomics,
   findProofOwnerAction,
   simulateResolutionAction,
@@ -362,6 +365,61 @@ resolver.define<
     decision: payload.decision,
     rationale: payload.rationale ?? '',
     postJiraComment: payload.postJiraComment !== false,
+    cloudId,
+  });
+});
+
+/**
+ * Writes a verified shop-floor lot code back to the real Confluence shift log page (v2 PUT)
+ * and immediately re-analyzes the production DAG live.
+ */
+resolver.define<
+  {
+    issueKey?: string;
+    nodeId: string;
+    verifiedLotCode: string;
+    verificationNote?: string;
+  },
+  {
+    updatedPage: { pageId: string; title: string; url: string; versionNumber: number };
+    verifiedLotCode: string;
+    investigation: InvestigationResult;
+    incidents: IncidentSummaryItem[];
+  }
+>('recordVerifiedProof', async ({ payload, context }) => {
+  const cloudId = getContextCloudId(context);
+  const issueKey = payload?.issueKey ?? getContextIssueKey(context) ?? '';
+  if (!issueKey || !payload?.nodeId || !payload?.verifiedLotCode) {
+    throw new Error('`issueKey`, `nodeId`, and `verifiedLotCode` are required to record proof.');
+  }
+  return executeRecordVerifiedProof({
+    issueKey,
+    nodeId: payload.nodeId,
+    verifiedLotCode: payload.verifiedLotCode,
+    verificationNote: payload.verificationNote,
+    cloudId,
+  });
+});
+
+/**
+ * Publishes an official compliance-ready Recall & Warehouse Quarantine Audit Report page
+ * directly to Confluence (v2) and links it in a Jira comment on the incident.
+ */
+resolver.define<
+  { issueKey?: string },
+  {
+    auditReport: PublishedAuditReportRef;
+    investigation: InvestigationResult;
+    incidents: IncidentSummaryItem[];
+  }
+>('publishAuditReport', async ({ payload, context }) => {
+  const cloudId = getContextCloudId(context);
+  const issueKey = payload?.issueKey ?? getContextIssueKey(context) ?? '';
+  if (!issueKey) {
+    throw new Error('`issueKey` is required to publish the Confluence audit report.');
+  }
+  return executePublishAuditReport({
+    issueKey,
     cloudId,
   });
 });

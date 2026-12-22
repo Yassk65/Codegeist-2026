@@ -1,11 +1,13 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Badge,
   Box,
+  Button,
   Code,
   Heading,
   Icon,
   Inline,
+  Label,
   Link,
   LinkButton,
   LoadingButton,
@@ -15,6 +17,7 @@ import {
   Tag,
   TagGroup,
   Text,
+  Textfield,
   User,
   xcss,
 } from '@forge/react';
@@ -27,8 +30,16 @@ import { fmtNum, fmtUsd, safeNumber } from '../utils/format';
 
 interface EvidenceRankListProps {
   rankedEvidence: RankedMissingEvidence[];
+  defectiveLotCode?: string;
+  cleanLotCode?: string;
   creatingForId: string | null;
+  recordingForNodeId?: string | null;
   onRequestProof: (evidence: RankedMissingEvidence) => void;
+  onRecordVerifiedProof?: (
+    evidence: RankedMissingEvidence,
+    verifiedLotCode: string,
+    verificationNote: string
+  ) => Promise<void>;
 }
 
 const topCardStyle = xcss({
@@ -51,6 +62,15 @@ const regularCardStyle = xcss({
 
 const subPanelStyle = xcss({
   backgroundColor: 'elevation.surface.sunken',
+  borderRadius: 'radius.large',
+  padding: 'space.150',
+});
+
+const verifyFormStyle = xcss({
+  backgroundColor: 'color.background.information',
+  borderColor: 'color.border.information',
+  borderStyle: 'solid',
+  borderWidth: 'border.width',
   borderRadius: 'radius.large',
   padding: 'space.150',
 });
@@ -84,11 +104,30 @@ function ownerSourceLabel(source: OwnerSource): {
   }
 }
 
+function taskStatusAppearance(status?: string): 'success' | 'inprogress' | 'default' {
+  const norm = (status ?? '').toLowerCase();
+  if (norm.includes('done') || norm.includes('closed') || norm.includes('resolved')) {
+    return 'success';
+  }
+  if (norm.includes('progress') || norm.includes('review')) {
+    return 'inprogress';
+  }
+  return 'default';
+}
+
 export const EvidenceRankList: React.FC<EvidenceRankListProps> = ({
   rankedEvidence,
+  defectiveLotCode = 'B17',
+  cleanLotCode = 'B16',
   creatingForId,
+  recordingForNodeId,
   onRequestProof,
+  onRecordVerifiedProof,
 }) => {
+  const [expandedNodeId, setExpandedNodeId] = useState<string | null>(null);
+  const [lotInput, setLotInput] = useState<string>(cleanLotCode);
+  const [noteInput, setNoteInput] = useState<string>('');
+
   if (rankedEvidence.length === 0) {
     return (
       <SectionMessage
@@ -97,11 +136,26 @@ export const EvidenceRankList: React.FC<EvidenceRankListProps> = ({
       >
         <Text>
           Every linked Confluence production log is complete. Confirmed recall pallets and cleared
-          pallets are fully separated and ready for Quality Manager sign-off.
+          pallets are fully separated and ready for Quality Manager sign-off and official audit export.
         </Text>
       </SectionMessage>
     );
   }
+
+  const openInlineVerify = (ev: RankedMissingEvidence) => {
+    setExpandedNodeId(ev.nodeId);
+    setLotInput(cleanLotCode);
+    setNoteInput('');
+  };
+
+  const handleConfirmInlineVerify = async (ev: RankedMissingEvidence) => {
+    if (!onRecordVerifiedProof || !lotInput.trim()) {
+      return;
+    }
+    await onRecordVerifiedProof(ev, lotInput.trim(), noteInput.trim());
+    setExpandedNodeId(null);
+    setNoteInput('');
+  };
 
   return (
     <Stack space="space.200">
@@ -110,8 +164,9 @@ export const EvidenceRankList: React.FC<EvidenceRankListProps> = ({
           Missing Proofs Ranked by Value of Information (VOI)
         </Heading>
         <Text size="small" color="color.text.subtle">
-          LotLens simulates counterfactual lot outcomes weighted by shipping urgency to prove
-          mathematically which missing record should be verified first.
+          LotLens simulates counterfactual lot outcomes weighted by shipping urgency to prioritize
+          which missing shift log to verify first. Dispatch a Jira task, edit Confluence directly,
+          or record a verified lot code inline to update Confluence and recalculate live.
         </Text>
       </Stack>
 
@@ -121,6 +176,8 @@ export const EvidenceRankList: React.FC<EvidenceRankListProps> = ({
         const clearedBranch = ev.branches.find((b) => b.outcomeKind === 'CLEARED');
         const defectBranch = ev.branches.find((b) => b.outcomeKind === 'DEFECTIVE');
         const isCreating = creatingForId === ev.evidenceId;
+        const isRecording = recordingForNodeId === ev.nodeId;
+        const isVerifyOpen = expandedNodeId === ev.nodeId;
 
         return (
           <Box key={ev.evidenceId} xcss={isTop ? topCardStyle : regularCardStyle}>
@@ -176,16 +233,15 @@ export const EvidenceRankList: React.FC<EvidenceRankListProps> = ({
                   {clearedBranch && (
                     <Text size="small">
                       • If <Code>{clearedBranch.candidateLotCode}</Code> (clean):{' '}
-                      {fmtNum(clearedBranch.newlyClearedBottles)} bottles cleared
-                      from recall ({fmtUsd(clearedBranch.avoidedRecallCostUsd)} saved).
+                      {fmtNum(clearedBranch.newlyClearedBottles)} units cleared from recall (
+                      {fmtUsd(clearedBranch.avoidedRecallCostUsd)} saved).
                     </Text>
                   )}
                   {defectBranch && (
                     <Text size="small">
                       • If <Code>{defectBranch.candidateLotCode}</Code> (defective):{' '}
-                      {fmtNum(defectBranch.newlyConfirmedBottles)} bottles
-                      immediately confirmed contaminated ({fmtNum(defectBranch.resolvedBottles)}{' '}
-                      btl removed from uncertainty).
+                      {fmtNum(defectBranch.newlyConfirmedBottles)} units immediately confirmed
+                      contaminated ({fmtNum(defectBranch.resolvedBottles)} removed from uncertainty).
                     </Text>
                   )}
                 </Stack>
@@ -236,10 +292,12 @@ export const EvidenceRankList: React.FC<EvidenceRankListProps> = ({
 
               <Inline space="space.100" alignBlock="center" shouldWrap>
                 {ev.verificationTask ? (
-                  <Inline space="space.100" alignBlock="center">
-                    <Lozenge appearance="success">Verification Requested</Lozenge>
+                  <Inline space="space.100" alignBlock="center" shouldWrap>
+                    <Lozenge appearance={taskStatusAppearance(ev.verificationTask.status)}>
+                      Jira: {ev.verificationTask.status ?? 'To Do'}
+                    </Lozenge>
                     <Link href={ev.verificationTask.issueUrl} openNewTab>
-                      Open Jira Ticket {ev.verificationTask.issueKey}
+                      Open {ev.verificationTask.issueKey} ({ev.verificationTask.assigneeName})
                     </Link>
                   </Inline>
                 ) : (
@@ -248,8 +306,19 @@ export const EvidenceRankList: React.FC<EvidenceRankListProps> = ({
                     isLoading={isCreating}
                     onClick={() => onRequestProof(ev)}
                   >
-                    Request This Proof (Create Jira Ticket)
+                    Request Proof (Create Jira Ticket)
                   </LoadingButton>
+                )}
+
+                {onRecordVerifiedProof && ev.confluencePageId && (
+                  <Button
+                    appearance={isVerifyOpen ? 'primary' : 'default'}
+                    onClick={() =>
+                      isVerifyOpen ? setExpandedNodeId(null) : openInlineVerify(ev)
+                    }
+                  >
+                    {isVerifyOpen ? 'Close Verification Form' : 'Record Verified Lot'}
+                  </Button>
                 )}
 
                 {ev.confluencePageUrl && (
@@ -262,6 +331,81 @@ export const EvidenceRankList: React.FC<EvidenceRankListProps> = ({
                   </LinkButton>
                 )}
               </Inline>
+
+              {isVerifyOpen && onRecordVerifiedProof && (
+                <Box xcss={verifyFormStyle}>
+                  <Stack space="space.150">
+                    <Stack space="space.050">
+                      <Text size="small" weight="semibold">
+                        Record Shop-Floor Verification — Writes Directly to Confluence (v2 API)
+                      </Text>
+                      <Text size="small" color="color.text.subtle">
+                        Updates <Code>{ev.fieldKey}</Code> on the linked Confluence shift log,
+                        appends a timestamped verification note, increments the page version, and
+                        recalculates the recall graph immediately.
+                      </Text>
+                    </Stack>
+
+                    <Inline space="space.100" shouldWrap>
+                      <Button
+                        appearance={lotInput.toUpperCase() === cleanLotCode.toUpperCase() ? 'primary' : 'subtle'}
+                        spacing="compact"
+                        onClick={() => setLotInput(cleanLotCode)}
+                      >
+                        {cleanLotCode} (Certified Clean)
+                      </Button>
+                      <Button
+                        appearance={lotInput.toUpperCase() === defectiveLotCode.toUpperCase() ? 'primary' : 'subtle'}
+                        spacing="compact"
+                        onClick={() => setLotInput(defectiveLotCode)}
+                      >
+                        {defectiveLotCode} (Defective Lot)
+                      </Button>
+                    </Inline>
+
+                    <Inline space="space.150" shouldWrap alignBlock="end">
+                      <Box xcss={xcss({ minWidth: '160px', maxWidth: '220px' })}>
+                        <Stack space="space.050">
+                          <Label labelFor={`verify-lot-${ev.nodeId}`}>Verified Lot Code</Label>
+                          <Textfield
+                            id={`verify-lot-${ev.nodeId}`}
+                            value={lotInput}
+                            onChange={(e) => setLotInput(e.target.value)}
+                          />
+                        </Stack>
+                      </Box>
+
+                      <Box xcss={xcss({ minWidth: '240px', flexGrow: 1 })}>
+                        <Stack space="space.050">
+                          <Label labelFor={`verify-note-${ev.nodeId}`}>
+                            Shop-Floor Verification Note (optional)
+                          </Label>
+                          <Textfield
+                            id={`verify-note-${ev.nodeId}`}
+                            placeholder="e.g., Confirmed via Line 1 physical binder & carton barcode photo"
+                            value={noteInput}
+                            onChange={(e) => setNoteInput(e.target.value)}
+                          />
+                        </Stack>
+                      </Box>
+                    </Inline>
+
+                    <Inline space="space.100">
+                      <LoadingButton
+                        appearance="primary"
+                        isLoading={isRecording}
+                        isDisabled={!lotInput.trim()}
+                        onClick={() => void handleConfirmInlineVerify(ev)}
+                      >
+                        Save to Confluence &amp; Re-analyze
+                      </LoadingButton>
+                      <Button appearance="subtle" onClick={() => setExpandedNodeId(null)}>
+                        Cancel
+                      </Button>
+                    </Inline>
+                  </Stack>
+                </Box>
+              )}
             </Stack>
           </Box>
         );

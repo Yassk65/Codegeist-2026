@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { invoke, showFlag } from '@forge/bridge';
 import {
   Box,
@@ -10,11 +10,15 @@ import {
   Inline,
   Label,
   LoadingButton,
+  Lozenge,
   SectionMessage,
   Select,
   Spinner,
   Stack,
+  Tag,
+  TagGroup,
   Text,
+  TextArea,
   Textfield,
   xcss,
 } from '@forge/react';
@@ -26,12 +30,15 @@ import {
   JiraProjectOption,
   SeedDemoResult,
 } from '../../types/graph';
+import { parseBatchManifestCsv, SAMPLE_PHARMA_CSV } from '../../engine/csvManifest';
+import { fmtNum } from '../utils/format';
 
 interface CustomInvestigationBuilderProps {
-  projects: JiraProjectOption[];
+  projects?: JiraProjectOption[];
   spaces: ConfluenceSpaceOption[];
-  defaultProjectKey: string;
+  defaultProjectKey?: string;
   defaultSpaceId: string;
+  existingIssueKey?: string;
   onCreated: (
     seed: SeedDemoResult,
     investigation: InvestigationResult,
@@ -44,6 +51,26 @@ interface SelectOption {
   value: string;
 }
 
+const SAMPLE_BEVERAGE_CSV = [
+  'run,pallet,quantity,destination,urgency,lot_value,operator',
+  'RUN-L1-AM,PAL-01,3000,Chicago Retail Hub (36h),HIGH,B17,Marcus Vance',
+  'RUN-L1-PM,PAL-02,2500,Miami Grocery Express (<4h),CRITICAL,[MISSING],Elena Rostova',
+  'RUN-L1-PM,PAL-05,500,Atlanta Export Port (<8h),HIGH,[MISSING],Elena Rostova',
+  'RUN-L2-AM,PAL-03,2500,Dallas Regional Warehouse,LOW,B16,David Chen',
+  'RUN-L2-AM,PAL-05,500,Atlanta Export Port (<8h),HIGH,B16,David Chen',
+  'RUN-L2-PM,PAL-04,2000,Denver Buffer Stock (72h),MEDIUM,[MISSING],Priya Patel',
+  'RUN-L2-PM,PAL-05,1000,Atlanta Export Port (<8h),HIGH,[MISSING],Priya Patel',
+].join('\n');
+
+const SAMPLE_EV_BATTERY_CSV = [
+  'run,pallet,quantity,destination,urgency,lot_value,operator',
+  'CELL-SHIFT-1,PACK-A,400,Detroit Assembly Line (<4h),CRITICAL,EL-904,Hannah Brooks',
+  'CELL-SHIFT-2,PACK-B,350,Austin Gigafactory (<4h),CRITICAL,[MISSING],Kenji Sato',
+  'CELL-SHIFT-2,PACK-MIX,150,EU Export Container (<8h),HIGH,[MISSING],Kenji Sato',
+  'CELL-SHIFT-3,PACK-C,450,Regional Service Stock,LOW,EL-903,Sofia Alverez',
+  'CELL-SHIFT-3,PACK-MIX,150,EU Export Container (<8h),HIGH,EL-903,Sofia Alverez',
+].join('\n');
+
 const formBoxStyle = xcss({
   backgroundColor: 'elevation.surface.raised',
   borderColor: 'color.border',
@@ -53,7 +80,7 @@ const formBoxStyle = xcss({
   padding: 'space.250',
 });
 
-const pagePickerBoxStyle = xcss({
+const subBoxStyle = xcss({
   backgroundColor: 'elevation.surface.sunken',
   borderColor: 'color.border',
   borderStyle: 'solid',
@@ -63,13 +90,16 @@ const pagePickerBoxStyle = xcss({
 });
 
 export const CustomInvestigationBuilder: React.FC<CustomInvestigationBuilderProps> = ({
-  projects,
+  projects = [],
   spaces,
-  defaultProjectKey,
+  defaultProjectKey = '',
   defaultSpaceId,
+  existingIssueKey,
   onCreated,
 }) => {
-  const [mode, setMode] = useState<'GENERATE_LOGS' | 'LINK_EXISTING_PAGES'>('GENERATE_LOGS');
+  const [mode, setMode] = useState<'CSV_IMPORT' | 'LINK_EXISTING_PAGES' | 'GENERATE_LOGS'>(
+    'CSV_IMPORT'
+  );
   const [projectKey, setProjectKey] = useState(defaultProjectKey);
   const [spaceId, setSpaceId] = useState(defaultSpaceId);
 
@@ -78,8 +108,11 @@ export const CustomInvestigationBuilder: React.FC<CustomInvestigationBuilderProp
   const [supplierName, setSupplierName] = useState('VialSeal Medical Ltd.');
   const [defectiveLotCode, setDefectiveLotCode] = useState('S42');
   const [cleanLotCode, setCleanLotCode] = useState('S41');
-  const [fieldKey, setFieldKey] = useState('Cap Lot');
+  const [fieldKey, setFieldKey] = useState('Seal Lot');
   const [unitCostStr, setUnitCostStr] = useState('3.50');
+  const [unitsPerRunStr, setUnitsPerRunStr] = useState('3000');
+
+  const [csvText, setCsvText] = useState<string>(SAMPLE_PHARMA_CSV);
 
   const [spacePages, setSpacePages] = useState<ConfluencePageOption[]>([]);
   const [isLoadingPages, setIsLoadingPages] = useState(false);
@@ -112,11 +145,10 @@ export const CustomInvestigationBuilder: React.FC<CustomInvestigationBuilderProp
         if (cancelled) {
           return;
         }
-        const data = raw as { pages: ConfluencePageOption[] };
-        setSpacePages(data.pages ?? []);
-        setSelectedPageIds((prev) =>
-          prev.filter((id) => (data.pages ?? []).some((p) => p.id === id))
-        );
+        const data = raw as { pages?: ConfluencePageOption[] };
+        const loaded = Array.isArray(data?.pages) ? data.pages : [];
+        setSpacePages(loaded);
+        setSelectedPageIds((prev) => prev.filter((id) => loaded.some((p) => p.id === id)));
       })
       .catch((err) => {
         if (!cancelled) {
@@ -134,6 +166,52 @@ export const CustomInvestigationBuilder: React.FC<CustomInvestigationBuilderProp
     };
   }, [mode, spaceId]);
 
+  const csvPreview = useMemo(() => {
+    if (mode !== 'CSV_IMPORT') {
+      return null;
+    }
+    try {
+      const parsed = parseBatchManifestCsv(csvText);
+      return { ok: true as const, manifest: parsed };
+    } catch (err) {
+      return {
+        ok: false as const,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }, [mode, csvText]);
+
+  const applyIndustryPreset = (preset: 'PHARMA' | 'BEVERAGE' | 'EV') => {
+    if (preset === 'PHARMA') {
+      setFactoryName('NordicBio Pharma — Plant #02 (Copenhagen)');
+      setProductName('Sterile Saline Vial 50mL');
+      setSupplierName('VialSeal Medical Ltd.');
+      setDefectiveLotCode('S42');
+      setCleanLotCode('S41');
+      setFieldKey('Seal Lot');
+      setUnitCostStr('3.50');
+      setCsvText(SAMPLE_PHARMA_CSV);
+    } else if (preset === 'BEVERAGE') {
+      setFactoryName('SunPeak Beverages — Plant #04 (Austin, TX)');
+      setProductName('Organic Mango & Citrus Juice 1L');
+      setSupplierName('ApexCap Packaging Inc.');
+      setDefectiveLotCode('B17');
+      setCleanLotCode('B16');
+      setFieldKey('Cap Lot');
+      setUnitCostStr('1.25');
+      setCsvText(SAMPLE_BEVERAGE_CSV);
+    } else {
+      setFactoryName('VoltCore Mobility — Pack Plant #01 (Detroit, MI)');
+      setProductName('EV Cell Module 48V');
+      setSupplierName('ChemCathode Supply Co.');
+      setDefectiveLotCode('EL-904');
+      setCleanLotCode('EL-903');
+      setFieldKey('Electrolyte Lot');
+      setUnitCostStr('42.00');
+      setCsvText(SAMPLE_EV_BATTERY_CSV);
+    }
+  };
+
   const togglePageSelection = (pageId: string) => {
     setSelectedPageIds((prev) => {
       if (prev.includes(pageId)) {
@@ -148,12 +226,27 @@ export const CustomInvestigationBuilder: React.FC<CustomInvestigationBuilderProp
 
   const handleSubmit = async () => {
     const unitRecallCostUsd = Number.parseFloat(unitCostStr);
-    if (!factoryName.trim() || !productName.trim() || !defectiveLotCode.trim() || !cleanLotCode.trim()) {
+    const unitsPerRun = Number.parseInt(unitsPerRunStr, 10);
+
+    if (
+      !factoryName.trim() ||
+      !productName.trim() ||
+      !defectiveLotCode.trim() ||
+      !cleanLotCode.trim()
+    ) {
       setErrorMsg('Please fill in Facility, Product, Defective Lot Code, and Clean Lot Code.');
       return;
     }
     if (!Number.isFinite(unitRecallCostUsd) || unitRecallCostUsd <= 0) {
       setErrorMsg('Unit recall cost must be a positive USD number (e.g., 3.50).');
+      return;
+    }
+    if (mode === 'CSV_IMPORT' && (!csvPreview || !csvPreview.ok)) {
+      setErrorMsg(
+        csvPreview && !csvPreview.ok
+          ? csvPreview.error
+          : 'Please provide a valid ERP/MES CSV manifest.'
+      );
       return;
     }
     if (mode === 'LINK_EXISTING_PAGES' && selectedPageIds.length < 2) {
@@ -169,7 +262,8 @@ export const CustomInvestigationBuilder: React.FC<CustomInvestigationBuilderProp
         investigation: InvestigationResult;
         incidents: IncidentSummaryItem[];
       }>('createCustomInvestigation', {
-        projectKey: projectKey || undefined,
+        projectKey: existingIssueKey ? undefined : projectKey || undefined,
+        existingIssueKey,
         spaceId,
         factoryName,
         productName,
@@ -179,7 +273,12 @@ export const CustomInvestigationBuilder: React.FC<CustomInvestigationBuilderProp
         fieldKey: fieldKey.trim() || 'Cap Lot',
         unitRecallCostUsd,
         mode,
+        csvManifest: mode === 'CSV_IMPORT' ? csvText : undefined,
         existingPageIds: mode === 'LINK_EXISTING_PAGES' ? selectedPageIds : undefined,
+        unitsPerRun:
+          mode === 'LINK_EXISTING_PAGES' && Number.isFinite(unitsPerRun) && unitsPerRun >= 100
+            ? unitsPerRun
+            : undefined,
       })) as {
         seed: SeedDemoResult;
         investigation: InvestigationResult;
@@ -188,7 +287,9 @@ export const CustomInvestigationBuilder: React.FC<CustomInvestigationBuilderProp
 
       showFlag({
         id: `lotlens-custom-${Date.now()}`,
-        title: `Custom investigation ${res.seed.incidentIssueKey} created`,
+        title: existingIssueKey
+          ? `Lineage attached to ${res.seed.incidentIssueKey}`
+          : `Investigation ${res.seed.incidentIssueKey} created`,
         description: `${res.investigation.factoryName} — Defective lot ${res.investigation.defectiveLotCode}.`,
         type: 'success',
         isAutoDismiss: true,
@@ -216,26 +317,36 @@ export const CustomInvestigationBuilder: React.FC<CustomInvestigationBuilderProp
     <Box xcss={formBoxStyle}>
       <Stack space="space.200">
         <Stack space="space.050">
-          <Heading size="medium">Custom Quality Investigation Builder</Heading>
+          <Heading size="medium">
+            {existingIssueKey
+              ? `Attach Production Lineage to ${existingIssueKey}`
+              : 'New Quality Recall Investigation'}
+          </Heading>
           <Text size="small" color="color.text.subtle">
-            Model any manufacturing, food &amp; beverage, pharma, or automotive batch recall in your own
-            Jira project and Confluence space — either by generating structured logs or by linking
-            existing real Confluence pages from your workspace.
+            Import a real ERP/MES batch export (CSV from SAP, Odoo, Ignition, or Excel), link
+            existing Confluence shift logs from your workspace, or generate structured shift
+            records for any manufacturing, food &amp; beverage, pharma, or automotive recall.
           </Text>
         </Stack>
 
-        <ButtonGroup label="Confluence source mode">
+        <ButtonGroup label="Lineage ingestion mode">
           <Button
-            appearance={mode === 'GENERATE_LOGS' ? 'primary' : 'default'}
-            onClick={() => setMode('GENERATE_LOGS')}
+            appearance={mode === 'CSV_IMPORT' ? 'primary' : 'default'}
+            onClick={() => setMode('CSV_IMPORT')}
           >
-            Generate Custom Confluence Logs (4 shifts)
+            Import ERP / MES CSV Manifest
           </Button>
           <Button
             appearance={mode === 'LINK_EXISTING_PAGES' ? 'primary' : 'default'}
             onClick={() => setMode('LINK_EXISTING_PAGES')}
           >
-            Link Existing Real Confluence Pages (2–4 pages)
+            Link Existing Confluence Pages (2–4)
+          </Button>
+          <Button
+            appearance={mode === 'GENERATE_LOGS' ? 'primary' : 'default'}
+            onClick={() => setMode('GENERATE_LOGS')}
+          >
+            Standard 4-Shift Template
           </Button>
         </ButtonGroup>
 
@@ -246,25 +357,27 @@ export const CustomInvestigationBuilder: React.FC<CustomInvestigationBuilderProp
         )}
 
         <Inline space="space.200" shouldWrap>
-          <Box xcss={xcss({ minWidth: '240px', flexGrow: 1 })}>
-            <Stack space="space.050">
-              <Label labelFor="custom-project">Target Jira Project</Label>
-              <Select
-                inputId="custom-project"
-                options={projectOptions}
-                value={projectOptions.find((o) => o.value === projectKey)}
-                onChange={(opt: SelectOption | null) => {
-                  if (opt?.value) {
-                    setProjectKey(opt.value);
-                  }
-                }}
-              />
-            </Stack>
-          </Box>
+          {!existingIssueKey && (
+            <Box xcss={xcss({ minWidth: '240px', flexGrow: 1 })}>
+              <Stack space="space.050">
+                <Label labelFor="custom-project">Target Jira Project</Label>
+                <Select
+                  inputId="custom-project"
+                  options={projectOptions}
+                  value={projectOptions.find((o) => o.value === projectKey)}
+                  onChange={(opt: SelectOption | null) => {
+                    if (opt?.value) {
+                      setProjectKey(opt.value);
+                    }
+                  }}
+                />
+              </Stack>
+            </Box>
+          )}
 
           <Box xcss={xcss({ minWidth: '240px', flexGrow: 1 })}>
             <Stack space="space.050">
-              <Label labelFor="custom-space">Target Confluence Space</Label>
+              <Label labelFor="custom-space">Confluence Space for Shift Logs</Label>
               <Select
                 inputId="custom-space"
                 options={spaceOptions}
@@ -291,7 +404,7 @@ export const CustomInvestigationBuilder: React.FC<CustomInvestigationBuilderProp
             </Stack>
           </Box>
 
-          <Box xcss={xcss({ minWidth: '240px', flexGrow: 1 })}>
+          <Box xcss={xcss({ minWidth: '220px', flexGrow: 1 })}>
             <Stack space="space.050">
               <Label labelFor="custom-product">Product Name</Label>
               <Textfield
@@ -315,7 +428,7 @@ export const CustomInvestigationBuilder: React.FC<CustomInvestigationBuilderProp
         </Inline>
 
         <Inline space="space.200" shouldWrap>
-          <Box xcss={xcss({ minWidth: '150px', flexGrow: 1 })}>
+          <Box xcss={xcss({ minWidth: '140px', flexGrow: 1 })}>
             <Stack space="space.050">
               <Label labelFor="custom-defect-lot">Defective Lot Code</Label>
               <Textfield
@@ -326,9 +439,9 @@ export const CustomInvestigationBuilder: React.FC<CustomInvestigationBuilderProp
             </Stack>
           </Box>
 
-          <Box xcss={xcss({ minWidth: '150px', flexGrow: 1 })}>
+          <Box xcss={xcss({ minWidth: '140px', flexGrow: 1 })}>
             <Stack space="space.050">
-              <Label labelFor="custom-clean-lot">Certified Clean Lot Code</Label>
+              <Label labelFor="custom-clean-lot">Certified Clean Lot</Label>
               <Textfield
                 id="custom-clean-lot"
                 value={cleanLotCode}
@@ -337,9 +450,9 @@ export const CustomInvestigationBuilder: React.FC<CustomInvestigationBuilderProp
             </Stack>
           </Box>
 
-          <Box xcss={xcss({ minWidth: '170px', flexGrow: 1 })}>
+          <Box xcss={xcss({ minWidth: '160px', flexGrow: 1 })}>
             <Stack space="space.050">
-              <Label labelFor="custom-field-key">Confluence Log Field Label</Label>
+              <Label labelFor="custom-field-key">Confluence Field Label</Label>
               <Textfield
                 id="custom-field-key"
                 value={fieldKey}
@@ -348,7 +461,7 @@ export const CustomInvestigationBuilder: React.FC<CustomInvestigationBuilderProp
             </Stack>
           </Box>
 
-          <Box xcss={xcss({ minWidth: '150px', flexGrow: 1 })}>
+          <Box xcss={xcss({ minWidth: '140px', flexGrow: 1 })}>
             <Stack space="space.050">
               <Label labelFor="custom-unit-cost">Unit Recall Cost (USD)</Label>
               <Textfield
@@ -360,16 +473,104 @@ export const CustomInvestigationBuilder: React.FC<CustomInvestigationBuilderProp
           </Box>
         </Inline>
 
-        {mode === 'LINK_EXISTING_PAGES' && (
-          <Box xcss={pagePickerBoxStyle}>
-            <Stack space="space.100">
-              <Text weight="semibold" size="small">
-                Select 2 to 4 existing Confluence pages as production runs ({selectedPageIds.length}/4 selected)
-              </Text>
+        {mode === 'CSV_IMPORT' && (
+          <Box xcss={subBoxStyle}>
+            <Stack space="space.150">
+              <Inline spread="space-between" alignBlock="center" shouldWrap>
+                <Text weight="semibold" size="small">
+                  ERP / MES Production Genealogy CSV
+                </Text>
+                <Inline space="space.075" shouldWrap>
+                  <Button
+                    appearance="subtle"
+                    spacing="compact"
+                    onClick={() => applyIndustryPreset('PHARMA')}
+                  >
+                    Pharma Preset
+                  </Button>
+                  <Button
+                    appearance="subtle"
+                    spacing="compact"
+                    onClick={() => applyIndustryPreset('BEVERAGE')}
+                  >
+                    Beverage Preset
+                  </Button>
+                  <Button
+                    appearance="subtle"
+                    spacing="compact"
+                    onClick={() => applyIndustryPreset('EV')}
+                  >
+                    EV Battery Preset
+                  </Button>
+                </Inline>
+              </Inline>
+
               <Text size="small" color="color.text.subtle">
-                LotLens will read the <Code>{fieldKey || 'Cap Lot'}</Code> row or line from each selected
-                page (any page without a valid lot code is treated as a missing proof with full VOI ranking).
+                Columns: <Code>run,pallet,quantity,destination,urgency,lot_value,operator[,confluence_page_id]</Code>.
+                Multiple rows targeting the same pallet code automatically model a mixed pallet.
+                Runs without an existing page ID automatically create structured Confluence logs.
               </Text>
+
+              <TextArea
+                id="custom-csv-manifest"
+                minimumRows={7}
+                value={csvText}
+                onChange={(e) => setCsvText(e.target.value)}
+              />
+
+              {csvPreview && csvPreview.ok ? (
+                <Inline space="space.100" alignBlock="center" shouldWrap>
+                  <Lozenge appearance="success">Valid DAG Parsed</Lozenge>
+                  <TagGroup>
+                    <Tag text={`${csvPreview.manifest.runs.length} Runs`} color="blueLight" />
+                    <Tag text={`${csvPreview.manifest.pallets.length} Pallets`} color="tealLight" />
+                    <Tag
+                      text={`${csvPreview.manifest.mixedPalletCount} Mixed Pallet(s)`}
+                      color="purpleLight"
+                    />
+                    <Tag
+                      text={`${fmtNum(csvPreview.manifest.totalUnits)} Total Units`}
+                      color="greyLight"
+                    />
+                    <Tag
+                      text={`${csvPreview.manifest.missingRunsCount} Missing Proof(s)`}
+                      color="yellowLight"
+                    />
+                  </TagGroup>
+                </Inline>
+              ) : csvPreview && !csvPreview.ok ? (
+                <SectionMessage appearance="warning" title="CSV format check">
+                  <Text size="small">{csvPreview.error}</Text>
+                </SectionMessage>
+              ) : null}
+            </Stack>
+          </Box>
+        )}
+
+        {mode === 'LINK_EXISTING_PAGES' && (
+          <Box xcss={subBoxStyle}>
+            <Stack space="space.150">
+              <Inline spread="space-between" alignBlock="end" shouldWrap>
+                <Stack space="space.050">
+                  <Text weight="semibold" size="small">
+                    Select 2 to 4 existing Confluence pages as production runs ({selectedPageIds.length}/4 selected)
+                  </Text>
+                  <Text size="small" color="color.text.subtle">
+                    LotLens parses the <Code>{fieldKey || 'Cap Lot'}</Code> row or line from each
+                    selected page; pages without a lot code automatically enter VOI ranking.
+                  </Text>
+                </Stack>
+                <Box xcss={xcss({ maxWidth: '190px' })}>
+                  <Stack space="space.050">
+                    <Label labelFor="custom-units-per-run">Units per Shift Run</Label>
+                    <Textfield
+                      id="custom-units-per-run"
+                      value={unitsPerRunStr}
+                      onChange={(e) => setUnitsPerRunStr(e.target.value)}
+                    />
+                  </Stack>
+                </Box>
+              </Inline>
 
               {isLoadingPages ? (
                 <Inline space="space.100" alignBlock="center">
@@ -378,7 +579,7 @@ export const CustomInvestigationBuilder: React.FC<CustomInvestigationBuilderProp
                 </Inline>
               ) : spacePages.length === 0 ? (
                 <Text size="small" color="color.text.subtle">
-                  No existing pages found in this Confluence space yet. Switch to "Generate Custom Confluence Logs" or create pages in Confluence first.
+                  No existing pages found in this Confluence space yet. Switch to &quot;Import ERP / MES CSV Manifest&quot; or create shift pages in Confluence first.
                 </Text>
               ) : (
                 <Stack space="space.075">
@@ -404,12 +605,20 @@ export const CustomInvestigationBuilder: React.FC<CustomInvestigationBuilderProp
           <LoadingButton
             appearance="primary"
             isLoading={isCreating}
-            isDisabled={projects.length === 0 || spaces.length === 0}
+            isDisabled={(!existingIssueKey && projects.length === 0) || spaces.length === 0}
             onClick={handleSubmit}
           >
-            {mode === 'GENERATE_LOGS'
-              ? 'Create Custom Investigation & Generate Logs'
-              : 'Create Investigation from Selected Confluence Pages'}
+            {existingIssueKey
+              ? mode === 'CSV_IMPORT'
+                ? `Import CSV Lineage onto ${existingIssueKey}`
+                : mode === 'LINK_EXISTING_PAGES'
+                  ? `Link Selected Confluence Pages onto ${existingIssueKey}`
+                  : `Generate 4 Shift Logs onto ${existingIssueKey}`
+              : mode === 'CSV_IMPORT'
+                ? 'Import ERP/MES CSV & Launch Investigation'
+                : mode === 'LINK_EXISTING_PAGES'
+                  ? 'Create Investigation from Selected Confluence Pages'
+                  : 'Create Investigation & Generate 4 Shift Logs'}
           </LoadingButton>
         </Inline>
       </Stack>

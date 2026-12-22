@@ -4,8 +4,11 @@ import {
   Box,
   Checkbox,
   Heading,
+  Icon,
   Inline,
   Label,
+  Link,
+  LinkButton,
   LoadingButton,
   Lozenge,
   SectionMessage,
@@ -19,6 +22,7 @@ import {
 import {
   IncidentSummaryItem,
   InvestigationResult,
+  PublishedAuditReportRef,
   QualityDecisionRecord,
   QualityDecisionType,
 } from '../../types/graph';
@@ -48,6 +52,15 @@ const cardStyle = xcss({
 
 const historyItemStyle = xcss({
   backgroundColor: 'elevation.surface.sunken',
+  borderRadius: 'radius.large',
+  padding: 'space.150',
+});
+
+const publishedBannerStyle = xcss({
+  backgroundColor: 'color.background.success',
+  borderColor: 'color.border.success',
+  borderStyle: 'solid',
+  borderWidth: 'border.width',
   borderRadius: 'radius.large',
   padding: 'space.150',
 });
@@ -92,6 +105,7 @@ export const DecisionSignOff: React.FC<DecisionSignOffProps> = ({
   const [rationale, setRationale] = useState<string>('');
   const [postComment, setPostComment] = useState<boolean>(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isPublishingReport, setIsPublishingReport] = useState(false);
 
   const [unitCostInput, setUnitCostInput] = useState<string>(
     String(safeNumber(investigation.unitRecallCostUsd, 1.25))
@@ -156,6 +170,41 @@ export const DecisionSignOff: React.FC<DecisionSignOffProps> = ({
     }
   };
 
+  const handlePublishAuditReport = async () => {
+    setIsPublishingReport(true);
+    setErrorMsg(null);
+    setFeedback(null);
+    try {
+      const res = (await invoke<{
+        auditReport: PublishedAuditReportRef;
+        investigation: InvestigationResult;
+        incidents: IncidentSummaryItem[];
+      }>('publishAuditReport', {
+        issueKey: investigation.incidentIssueKey,
+      })) as {
+        auditReport: PublishedAuditReportRef;
+        investigation: InvestigationResult;
+        incidents: IncidentSummaryItem[];
+      };
+
+      onInvestigationUpdated(res.investigation, res.incidents);
+      setFeedback(
+        `Published official Recall & Warehouse Quarantine Audit Report "${res.auditReport.title}" to Confluence and linked it on Jira ${investigation.incidentIssueKey}.`
+      );
+      showFlag({
+        id: `lotlens-report-${Date.now()}`,
+        title: 'Official Audit Report published to Confluence',
+        description: `Linked on Jira issue ${investigation.incidentIssueKey}.`,
+        type: 'success',
+        isAutoDismiss: true,
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsPublishingReport(false);
+    }
+  };
+
   const handleUpdateEconomics = async () => {
     const parsed = Number.parseFloat(unitCostInput);
     if (!Number.isFinite(parsed) || parsed <= 0) {
@@ -177,7 +226,7 @@ export const DecisionSignOff: React.FC<DecisionSignOffProps> = ({
         incidents: IncidentSummaryItem[];
       };
       onInvestigationUpdated(res.investigation, res.incidents);
-      setFeedback(`Updated unit recall cost to ${fmtUsd(parsed)} / bottle and recalculated exposure.`);
+      setFeedback(`Updated unit recall cost to ${fmtUsd(parsed)} / unit and recalculated exposure.`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -229,7 +278,7 @@ export const DecisionSignOff: React.FC<DecisionSignOffProps> = ({
             </Label>
             <TextArea
               id="lotlens-decision-rationale"
-              placeholder="e.g., Verified Line 1 shift logs in Confluence; isolating PAL-01 and releasing cleared stock to cold chain."
+              placeholder="e.g., Verified shift logs in Confluence; isolating confirmed pallets and releasing cleared stock to cold chain."
               value={rationale}
               onChange={(e) => setRationale(e.target.value)}
             />
@@ -241,7 +290,7 @@ export const DecisionSignOff: React.FC<DecisionSignOffProps> = ({
             onChange={(e) => setPostComment(Boolean(e.target.checked))}
           />
 
-          <Inline space="space.100">
+          <Inline space="space.100" shouldWrap>
             <LoadingButton
               appearance="primary"
               isLoading={isSubmitting}
@@ -256,9 +305,71 @@ export const DecisionSignOff: React.FC<DecisionSignOffProps> = ({
       <Box xcss={cardStyle}>
         <Stack space="space.150">
           <Stack space="space.050">
+            <Inline space="space.075" alignBlock="center">
+              <Icon glyph="page" label="" size="small" color="color.icon.information" />
+              <Heading size="small">Official Recall &amp; Warehouse Quarantine Dossier (Confluence)</Heading>
+            </Inline>
+            <Text size="small" color="color.text.subtle">
+              Publish a compliance-ready ISO 22000 / FDA / HACCP traceability report directly to
+              Confluence with pallet-level warehouse Quarantine vs. Release instructions, Confluence
+              log versions, financial savings, and signed decisions — and link it automatically on
+              Jira {investigation.incidentIssueKey}.
+            </Text>
+          </Stack>
+
+          {investigation.auditReport && (
+            <Box xcss={publishedBannerStyle}>
+              <Stack space="space.075">
+                <Inline spread="space-between" alignBlock="center" shouldWrap>
+                  <Lozenge appearance="success" isBold>
+                    OFFICIAL REPORT PUBLISHED
+                  </Lozenge>
+                  <Text size="small" color="color.text.subtle">
+                    Published by {investigation.auditReport.publishedByName} ·{' '}
+                    {(investigation.auditReport.publishedAt ?? '').slice(0, 16).replace('T', ' ')} UTC
+                  </Text>
+                </Inline>
+                <Text size="small" weight="semibold">
+                  {investigation.auditReport.title}
+                </Text>
+                <Inline space="space.100">
+                  <Link href={investigation.auditReport.url} openNewTab>
+                    Open Confluence Audit &amp; Quarantine Dossier
+                  </Link>
+                </Inline>
+              </Stack>
+            </Box>
+          )}
+
+          <Inline space="space.100" shouldWrap>
+            <LoadingButton
+              appearance={investigation.auditReport ? 'default' : 'primary'}
+              isLoading={isPublishingReport}
+              onClick={handlePublishAuditReport}
+            >
+              {investigation.auditReport
+                ? 'Publish Updated Audit Dossier to Confluence'
+                : 'Publish Official Audit & Quarantine Report to Confluence'}
+            </LoadingButton>
+            {investigation.auditReport && (
+              <LinkButton
+                appearance="subtle"
+                href={investigation.auditReport.url}
+                target="_blank"
+              >
+                View Latest Report
+              </LinkButton>
+            )}
+          </Inline>
+        </Stack>
+      </Box>
+
+      <Box xcss={cardStyle}>
+        <Stack space="space.150">
+          <Stack space="space.050">
             <Heading size="small">Recall Cost Parameters</Heading>
             <Text size="small" color="color.text.subtle">
-              Adjust unit recall cost (logistics + destruction + retail chargeback per bottle)
+              Adjust unit recall cost (logistics + destruction + retail chargeback per unit)
               to recalculate financial exposure and savings live.
             </Text>
           </Stack>
@@ -266,7 +377,7 @@ export const DecisionSignOff: React.FC<DecisionSignOffProps> = ({
           <Inline space="space.150" alignBlock="end" shouldWrap>
             <Box xcss={xcss({ maxWidth: '220px' })}>
               <Stack space="space.050">
-                <Label labelFor="lotlens-unit-cost">Unit Recall Cost (USD / bottle)</Label>
+                <Label labelFor="lotlens-unit-cost">Unit Recall Cost (USD / unit)</Label>
                 <Textfield
                   id="lotlens-unit-cost"
                   value={unitCostInput}

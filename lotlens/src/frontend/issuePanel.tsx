@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import ForgeReconciler, {
   Box,
   Button,
+  ButtonGroup,
   Code,
   Heading,
   Icon,
@@ -24,6 +25,7 @@ import ForgeReconciler, {
 import { invoke, rovo, showFlag } from '@forge/bridge';
 import {
   ConfluenceSpaceOption,
+  IncidentSummaryItem,
   InvestigationResult,
   RankedMissingEvidence,
   SeedDemoResult,
@@ -34,6 +36,7 @@ import { EvidenceRankList } from './components/EvidenceRankList';
 import { LineageTable } from './components/LineageTable';
 import { WhatIfSimulator } from './components/WhatIfSimulator';
 import { DecisionSignOff } from './components/DecisionSignOff';
+import { CustomInvestigationBuilder } from './components/CustomInvestigationBuilder';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { fmtNum } from './utils/format';
 
@@ -66,7 +69,7 @@ const emptyWrapperStyle = xcss({
   borderStyle: 'solid',
   borderWidth: 'border.width',
   borderRadius: 'radius.xlarge',
-  padding: 'space.250',
+  padding: 'space.200',
 });
 
 const IssuePanelApp: React.FC = () => {
@@ -78,7 +81,9 @@ const IssuePanelApp: React.FC = () => {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isSeeding, setIsSeeding] = useState(false);
   const [creatingForId, setCreatingForId] = useState<string | null>(null);
+  const [recordingForNodeId, setRecordingForNodeId] = useState<string | null>(null);
   const [rovoAvailable, setRovoAvailable] = useState(false);
+  const [setupMode, setSetupMode] = useState<'REAL_LINEAGE' | 'SAMPLE_SCENARIO'>('REAL_LINEAGE');
 
   const [investigation, setInvestigation] = useState<InvestigationResult | null>(null);
   const [availableSpaces, setAvailableSpaces] = useState<ConfluenceSpaceOption[]>([]);
@@ -111,7 +116,7 @@ const IssuePanelApp: React.FC = () => {
             showFlag({
               id: `lotlens-refresh-${Date.now()}`,
               title: 'Production graph re-analyzed live',
-              description: `${fmtNum(res.investigation.metrics.completeRecordsCount)}/${fmtNum(res.investigation.metrics.totalRecordsCount)} Confluence logs complete · ${fmtNum(res.investigation.metrics.uncertainBottles)} uncertain btl.`,
+              description: `${fmtNum(res.investigation.metrics.completeRecordsCount)}/${fmtNum(res.investigation.metrics.totalRecordsCount)} Confluence logs complete · ${fmtNum(res.investigation.metrics.uncertainBottles)} uncertain units.`,
               type: 'success',
               isAutoDismiss: true,
             });
@@ -119,7 +124,7 @@ const IssuePanelApp: React.FC = () => {
         } else {
           setInvestigation(null);
           setActiveIncidentKey(res.activeIncidentKey);
-          const spaces = res.spaces ?? [];
+          const spaces = Array.isArray(res.spaces) ? res.spaces : [];
           setAvailableSpaces(spaces);
           if (spaces.length > 0) {
             setSelectedSpaceId((prev) => prev || spaces[0].id);
@@ -173,12 +178,12 @@ const IssuePanelApp: React.FC = () => {
       )) as { seed: SeedDemoResult; investigation: InvestigationResult };
       setInvestigation(res.investigation);
       setStatusNotice(
-        `Initialized SunPeak Beverages Plant #04 scenario: created 4 real Confluence production logs in space "${res.seed.confluenceSpaceName}" (2 complete, 2 with [MISSING]).`
+        `Loaded SunPeak Beverages Plant #04 sample scenario: created 4 real Confluence logs in space "${res.seed.confluenceSpaceName}" (2 complete, 2 with [MISSING]).`
       );
       showFlag({
         id: `lotlens-seed-${Date.now()}`,
-        title: 'Demo scenario initialized',
-        description: `4 real Confluence logs created for ${res.seed.incidentIssueKey}.`,
+        title: 'Sample scenario loaded',
+        description: `4 real Confluence logs attached to ${res.seed.incidentIssueKey}.`,
         type: 'success',
         isAutoDismiss: true,
       });
@@ -227,6 +232,51 @@ const IssuePanelApp: React.FC = () => {
     }
   };
 
+  const handleRecordVerifiedProof = async (
+    evidence: RankedMissingEvidence,
+    verifiedLotCode: string,
+    verificationNote: string
+  ) => {
+    if (!investigation) {
+      return;
+    }
+    setRecordingForNodeId(evidence.nodeId);
+    setErrorMessage(null);
+    try {
+      const res = (await invoke<{
+        updatedPage: { pageId: string; title: string; url: string; versionNumber: number };
+        verifiedLotCode: string;
+        investigation: InvestigationResult;
+        incidents: IncidentSummaryItem[];
+      }>('recordVerifiedProof', {
+        issueKey: investigation.incidentIssueKey,
+        nodeId: evidence.nodeId,
+        verifiedLotCode,
+        verificationNote,
+      })) as {
+        updatedPage: { pageId: string; title: string; url: string; versionNumber: number };
+        verifiedLotCode: string;
+        investigation: InvestigationResult;
+      };
+
+      setInvestigation(res.investigation);
+      setStatusNotice(
+        `Updated Confluence log "${res.updatedPage.title}" to v${res.updatedPage.versionNumber} with ${evidence.fieldKey} = ${res.verifiedLotCode} and recalculated the DAG live.`
+      );
+      showFlag({
+        id: `lotlens-verify-${Date.now()}`,
+        title: `Verified ${evidence.nodeCode} = ${res.verifiedLotCode}`,
+        description: `Confluence updated to v${res.updatedPage.versionNumber} and recall scope recalculated.`,
+        type: 'success',
+        isAutoDismiss: true,
+      });
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRecordingForNodeId(null);
+    }
+  };
+
   const handleOpenRovo = async () => {
     if (!investigation) {
       return;
@@ -251,7 +301,7 @@ const IssuePanelApp: React.FC = () => {
           <Stack space="space.050">
             <Text weight="semibold">Running LotLens traceability analysis…</Text>
             <Text size="small" color="color.text.subtle">
-              Reading live Confluence v2 logs, propagating tri-state risk on DAG, and querying Atlassian Teamwork Graph.
+              Reading live Confluence v2 logs, syncing Jira ticket statuses, and querying Atlassian Teamwork Graph.
             </Text>
           </Stack>
         </Inline>
@@ -274,55 +324,95 @@ const IssuePanelApp: React.FC = () => {
         )}
 
         <Box xcss={emptyWrapperStyle}>
-          <Stack space="space.200">
-            <Stack space="space.150" alignInline="center">
-              <Icon glyph="data-flow" label="" size="medium" color="color.icon.information" />
-              <Heading size="medium">Initialize LotLens on this quality incident</Heading>
-              <Text color="color.text.subtle" align="center">
-                Automatically create 4 real Confluence production logs (SunPeak Beverages Plant #04 —
-                12,000 bottles, defective cap lot B17, 2 [MISSING] proofs, and mixed pallet PAL-05)
-                and run live VOI + Atlassian Teamwork Graph analysis.
-              </Text>
-              <LoadingButton
-                appearance="primary"
-                isLoading={isSeeding}
-                onClick={handleSeedOnThisIssue}
-              >
-                Initialize Demo Scenario (SunPeak Plant #04 — Lot B17)
-              </LoadingButton>
-            </Stack>
+          <Stack space="space.150">
+            <Inline spread="space-between" alignBlock="center" shouldWrap>
+              <Inline space="space.100" alignBlock="center">
+                <Icon glyph="data-flow" label="" size="small" color="color.icon.information" />
+                <Heading size="small">No production lineage attached to {issueKey} yet</Heading>
+              </Inline>
 
-            {spaceOptions.length > 0 && (
-              <Box xcss={xcss({ maxWidth: '380px' })}>
-                <Stack space="space.050">
-                  <Label labelFor="lotlens-panel-space">
-                    Confluence Space for Real Production Logs
-                  </Label>
-                  <Select
-                    inputId="lotlens-panel-space"
-                    options={spaceOptions}
-                    value={spaceOptions.find((o) => o.value === selectedSpaceId)}
-                    onChange={(opt: SelectOption | null) => {
-                      if (opt?.value) {
-                        setSelectedSpaceId(opt.value);
-                      }
-                    }}
-                  />
-                </Stack>
-              </Box>
-            )}
+              <ButtonGroup label="Attachment mode">
+                <Button
+                  appearance={setupMode === 'REAL_LINEAGE' ? 'primary' : 'subtle'}
+                  spacing="compact"
+                  onClick={() => setSetupMode('REAL_LINEAGE')}
+                >
+                  Attach Real Lineage (CSV / Confluence)
+                </Button>
+                <Button
+                  appearance={setupMode === 'SAMPLE_SCENARIO' ? 'primary' : 'subtle'}
+                  spacing="compact"
+                  onClick={() => setSetupMode('SAMPLE_SCENARIO')}
+                >
+                  Load Sample Scenario (1-Click)
+                </Button>
+              </ButtonGroup>
+            </Inline>
 
             {activeIncidentKey && activeIncidentKey !== issueKey && (
-              <SectionMessage appearance="information" title="Active LotLens investigation found">
-                <Text>
-                  Your most recent tracked incident is <Code>{activeIncidentKey}</Code>. Open the{' '}
-                  <Code>LotLens</Code> global app page in Jira to inspect all incidents or build a
-                  custom investigation from existing Confluence pages.
+              <SectionMessage appearance="information" title="Active investigation on another ticket">
+                <Text size="small">
+                  Your most recent tracked recall is <Code>{activeIncidentKey}</Code>. Attach a new
+                  production lineage to <Code>{issueKey}</Code> below, or open the <Code>LotLens</Code>{' '}
+                  global app to switch between investigations.
                 </Text>
               </SectionMessage>
             )}
           </Stack>
         </Box>
+
+        {setupMode === 'REAL_LINEAGE' ? (
+          <CustomInvestigationBuilder
+            spaces={availableSpaces}
+            defaultSpaceId={selectedSpaceId}
+            existingIssueKey={issueKey}
+            onCreated={(_seed, inv) => {
+              setInvestigation(inv);
+              setStatusNotice(
+                `Attached production lineage for ${inv.factoryName} (${inv.productName}) directly onto ${issueKey}.`
+              );
+            }}
+          />
+        ) : (
+          <Box xcss={emptyWrapperStyle}>
+            <Stack space="space.150">
+              <Heading size="small">1-Click Sample Recall Scenario (SunPeak Plant #04 — Lot B17)</Heading>
+              <Text size="small" color="color.text.subtle">
+                Creates 4 real Confluence shift logs (2 complete, 2 with [MISSING], 12,000 bottles,
+                mixed pallet PAL-05, &lt;4h Miami dispatch) linked to <Code>{issueKey}</Code> for
+                rapid end-to-end evaluation.
+              </Text>
+
+              {spaceOptions.length > 0 && (
+                <Box xcss={xcss({ maxWidth: '380px' })}>
+                  <Stack space="space.050">
+                    <Label labelFor="lotlens-panel-space">Target Confluence Space</Label>
+                    <Select
+                      inputId="lotlens-panel-space"
+                      options={spaceOptions}
+                      value={spaceOptions.find((o) => o.value === selectedSpaceId)}
+                      onChange={(opt: SelectOption | null) => {
+                        if (opt?.value) {
+                          setSelectedSpaceId(opt.value);
+                        }
+                      }}
+                    />
+                  </Stack>
+                </Box>
+              )}
+
+              <Inline space="space.100">
+                <LoadingButton
+                  appearance="primary"
+                  isLoading={isSeeding}
+                  onClick={handleSeedOnThisIssue}
+                >
+                  Load Sample Scenario on {issueKey}
+                </LoadingButton>
+              </Inline>
+            </Stack>
+          </Box>
+        )}
       </Stack>
     );
   }
@@ -348,7 +438,7 @@ const IssuePanelApp: React.FC = () => {
           <Inline space="space.100" alignBlock="center">
             {rovoAvailable && (
               <Button appearance="subtle" onClick={handleOpenRovo}>
-                Ask Rovo Investigator
+                Ask Rovo
               </Button>
             )}
             <LoadingButton
@@ -393,24 +483,22 @@ const IssuePanelApp: React.FC = () => {
 
       <Tabs id="lotlens-issue-panel-tabs">
         <TabList>
-          <Tab>
-            Missing Proofs ({investigation.rankedEvidence.length})
-          </Tab>
-          <Tab>
-            Lineage &amp; DAG ({investigation.palletEvaluations.length})
-          </Tab>
+          <Tab>Missing Proofs ({investigation.rankedEvidence.length})</Tab>
+          <Tab>Lineage &amp; DAG ({investigation.palletEvaluations.length})</Tab>
           <Tab>What-If Simulator</Tab>
-          <Tab>
-            Decision Sign-Off ({(investigation.decisions ?? []).length})
-          </Tab>
+          <Tab>Sign-Off &amp; Audit ({(investigation.decisions ?? []).length})</Tab>
         </TabList>
 
         <TabPanel>
           <Box paddingBlockStart="space.200">
             <EvidenceRankList
               rankedEvidence={investigation.rankedEvidence}
+              defectiveLotCode={investigation.defectiveLotCode}
+              cleanLotCode={investigation.clearedLotCodes[0] ?? 'B16'}
               creatingForId={creatingForId}
+              recordingForNodeId={recordingForNodeId}
               onRequestProof={handleRequestProof}
+              onRecordVerifiedProof={handleRecordVerifiedProof}
             />
           </Box>
         </TabPanel>

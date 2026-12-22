@@ -5,6 +5,7 @@ import {
   ParsedConfluenceRecord,
   RecordReadError,
   TeamworkGraphContext,
+  VerificationTaskRef,
 } from '../types/graph';
 import { propagateGraph } from './propagator';
 import { rankMissingEvidence } from './voiRanker';
@@ -13,6 +14,7 @@ export interface AnalyzeInvestigationInput {
   topology: IncidentTopology;
   parsedRecords: ParsedConfluenceRecord[];
   ownersByEvidenceId?: Record<string, OwnerInfo>;
+  verificationTasksOverride?: Record<string, VerificationTaskRef>;
   teamworkGraphContext?: TeamworkGraphContext;
   recordReadErrors?: RecordReadError[];
   analyzedAt?: string;
@@ -28,6 +30,7 @@ export function analyzeInvestigation(input: AnalyzeInvestigationInput): Investig
     topology,
     parsedRecords,
     ownersByEvidenceId = {},
+    verificationTasksOverride,
     teamworkGraphContext,
     recordReadErrors = [],
     analyzedAt = new Date().toISOString(),
@@ -41,7 +44,7 @@ export function analyzeInvestigation(input: AnalyzeInvestigationInput): Investig
   const propagation = propagateGraph(topology, recordsByNodeId);
   const rankedRaw = rankMissingEvidence(topology, recordsByNodeId, propagation);
 
-  const verificationTasks = topology.verificationTasks ?? {};
+  const verificationTasks = verificationTasksOverride ?? topology.verificationTasks ?? {};
   const rankedEvidence = rankedRaw.map((item) => ({
     ...item,
     owner: ownersByEvidenceId[item.evidenceId],
@@ -101,6 +104,7 @@ export function analyzeInvestigation(input: AnalyzeInvestigationInput): Investig
     recordReadErrors,
     teamworkGraphContext,
     decisions: topology.decisions ?? [],
+    auditReport: topology.auditReport,
     humanDecisionNote,
   };
 }

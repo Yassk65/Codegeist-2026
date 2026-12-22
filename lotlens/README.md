@@ -16,8 +16,8 @@ When a packaging or component supplier reports a defective batch (for example, f
 1. **Deterministic Tri-State Propagation on Production DAGs (`CONFIRMED` | `UNCERTAIN` | `CLEARED`):** Models supplier raw lots → Confluence shift logs → finished goods pallets, enforcing the food-safety precautionary lattice (`CONFIRMED > UNCERTAIN > CLEARED`) including **mixed pallets** blending multiple shifts.
 2. **Urgency-Weighted Value of Information (VOI) Proof Ranking:** Runs counterfactual simulations (`B16` vs. `B17`) weighted by shipping cutoff urgency (`CRITICAL < 4h` → `2.0x`, `HIGH < 8h` → `1.6x`) to mathematically prove **which single missing record should be verified first**.
 3. **Live 4-Query Atlassian Teamwork Graph Integration:** Calls `api.asUser().requestTeamworkGraph(...)` with curated GraphQL queries (`atlassianUserContent`, `atlassianTeamsBySpace`, `atlassianTeamMembers`, `jiraWorkItemHierarchy`) to discover proof owners, owning teams, and linked Jira work items — with transparent Confluence REST v2 / Jira REST v3 fallbacks when newly created pages are still indexing.
-4. **Live Confluence v2 Read/Write Loop & Jira Verification Orchestration:** Reads real Confluence pages (`/wiki/api/v2/pages`), parses edits live when an operator replaces `[MISSING]` with `B16` or `B17`, and creates real linked & assigned Jira verification tickets in 1 click.
-5. **Custom Investigation Builder & Human Quality Sign-Off:** Works not only with the 1-click demo scenario, but lets teams build **custom manufacturing investigations** (custom facility, product, lot codes, unit recall cost) or **link existing Confluence pages** from their space, adjust recall economics live, and record signed Quality Manager decisions that post a permanent **structured ADF Audit Report comment** onto the Jira incident.
+4. **Live Bi-Directional Confluence v2 Loop & Live Jira Orchestration:** Reads real Confluence pages (`/wiki/api/v2/pages`), detects manual edits live, supports **inline shop-floor proof recording** (`PUT /wiki/api/v2/pages/{id}`, incrementing page versions + appending audit macros), creates real linked & assigned Jira verification tickets in 1 click, and **syncs live Jira ticket statuses** (`To Do` / `In Progress` / `Done`) directly onto proof cards.
+5. **Real ERP/MES Batch CSV Import, Custom Builder & Official Audit Dossier Export:** Works for **any factory or industry** — import shift-to-pallet CSV exports from SAP, Odoo, Ignition MES, or Excel (with automatic mixed-pallet detection), link existing Confluence pages, attach production lineage directly to any Jira ticket, record signed Quality Manager decisions (posting a structured ADF audit comment to Jira), and **publish an Official ISO 22000 / FDA / HACCP Recall & Warehouse Quarantine Audit Dossier** directly to Confluence in 1 click.
 6. **Zero Paid Forge LLMs (`rovo:agent` + `rovo:mcp`):** All graph math and VOI ranking execute deterministically in Forge Node.js and are exposed to both **LotLens Investigator (`rovo:agent`)** and external MCP clients via **Atlassian Remote MCP (`rovo:mcp`)**.
 
 ---
@@ -54,26 +54,29 @@ lotlens/
 │   ├── engine/
 │   │   ├── propagator.ts             # Kahn DAG topological sort + tri-state precautionary propagation
 │   │   ├── voiRanker.ts              # Counterfactual branching + urgency-weighted VOI + What-If simulator
+│   │   ├── csvManifest.ts            # ERP/MES CSV batch genealogy parser + automatic mixed-pallet detector
 │   │   └── analyzer.ts               # Pure investigation orchestrator
 │   ├── services/
-│   │   ├── confluenceService.ts      # Confluence REST v2 pages/spaces/versions + resilient XHTML parser
-│   │   ├── jiraService.ts            # Jira REST v3 issues, links, users, and ADF audit comments
+│   │   ├── confluenceService.ts      # Confluence REST v2 read/create/PUT write-back + Official Audit Report HTML
+│   │   ├── jiraService.ts            # Jira REST v3 issues, links, live status sync, and ADF audit comments
 │   │   ├── teamworkGraphService.ts   # 4 real TWG GraphQL curated queries + documented fallbacks
-│   │   ├── storageService.ts         # Forge KVS persistence (topologies, decisions, multi-incident index)
-│   │   └── demoSeeder.ts             # 1-Click SunPeak Demo Seeder + Custom Investigation Builder
-│   ├── rovo/actions.ts               # 4 deterministic Rovo / MCP action handlers
+│   │   ├── storageService.ts         # Forge KVS persistence + automatic v1->v2 schema migration
+│   │   └── demoSeeder.ts             # ERP/MES CSV importer, Custom Builder & 1-Click SunPeak Sample Seeder
+│   ├── rovo/actions.ts               # 4 deterministic Rovo / MCP action handlers + Confluence write-back & audit publish
 │   └── frontend/
-│       ├── issuePanel.tsx            # Jira / JSM Issue Panel (native UI Kit)
-│       ├── globalPage.tsx            # Global Dashboard + Custom Builder + Rovo/MCP Showcase
+│       ├── issuePanel.tsx            # Jira / JSM Issue Panel (attach real CSV/Confluence lineage or 1-click sample)
+│       ├── globalPage.tsx            # Executive Global Dashboard + Investigation Switcher + Rovo/MCP Integrations
+│       ├── utils/format.ts           # Null-safe numeric & USD formatters
 │       └── components/
+│           ├── ErrorBoundary.tsx     # Graceful React error boundary for Forge UI Kit
 │           ├── ScopeSummary.tsx      # Semantic KPI cards, HorizontalStackBarChart, live TWG context strip
-│           ├── EvidenceRankList.tsx  # VOI priority cards (full scores), TWG owner, 1-click Jira task creation
+│           ├── EvidenceRankList.tsx  # VOI cards, live Jira ticket status, inline Record Verified Lot (Confluence PUT)
 │           ├── LineageGraphView.tsx  # Visual 3-stage DAG flow map (Raw Lots → Runs → Mixed Pallets)
 │           ├── LineageTable.tsx      # Interactive DAG / Pallets / Confluence Logs switcher + status filters
 │           ├── WhatIfSimulator.tsx   # Read-only counterfactual simulator with dynamic next-VOI preview
-│           ├── DecisionSignOff.tsx   # Quality Manager sign-off + Jira ADF audit comment + live cost tuning
-│           └── CustomInvestigationBuilder.tsx # Custom industry builder + linking existing Confluence pages
-└── tests/engine.test.ts              # 13 Vitest unit tests (propagation, mixed pallets, VOI, parser, edge cases)
+│           ├── DecisionSignOff.tsx   # Quality Sign-Off + Confluence Official Audit Dossier export + live cost tuning
+│           └── CustomInvestigationBuilder.tsx # 3-mode builder (ERP/MES CSV, Existing Confluence Pages, 4-Shift Template)
+└── tests/engine.test.ts              # 18 Vitest unit tests (DAG, VOI, CSV import, Confluence write-back, audit report)
 ```
 
 ---
@@ -96,7 +99,7 @@ lotlens/
 cd lotlens
 npm install
 npm run typecheck    # Strict TypeScript check (tsc --noEmit)
-npm test             # 13 unit tests via Vitest
+npm test             # 18 unit tests via Vitest
 forge lint           # Manifest & Forge platform validation
 ```
 
@@ -112,9 +115,9 @@ forge deploy --non-interactive -e production
 ```
 
 ### 5-Minute Judge Verification Walkthrough
-1. Open **Apps → LotLens** in Jira (or any Jira issue panel) and click **Initialize Demo Scenario (SunPeak Plant #04 — Lot B17)**.
+1. Open **Apps → LotLens** in Jira (or any Jira issue panel). Click **+ New Investigation** to import a real ERP/MES CSV (with Pharma, Beverage, or EV Battery presets) or link existing Confluence pages — or click **Load Sample Scenario** for the 1-click **SunPeak Beverages Plant #04 (Lot B17)** walkthrough.
 2. Observe the live KPI breakdown (`3,000` confirmed / `6,500` uncertain / `2,500` cleared), the **Visual DAG Flow**, the **Atlassian Teamwork Graph Context**, and **`EV-L1-PM` ranked #1 (`VOI = 6600`)**.
 3. Run the **What-If Simulator** (`B16` vs. `B17`) to watch mixed pallet `PAL-05` flip and `EV-L2-PM`'s VOI recalculate dynamically.
-4. Click **Request This Proof (Create Jira Ticket)** to create a real linked & assigned Jira ticket pointing directly to the incomplete Confluence page.
-5. Open the real Confluence log for `RUN-L1-PM`, replace `[MISSING]` with `B16` (or `B17`), publish, and click **Re-analyze Live** in LotLens.
-6. Record a human sign-off in **Decision Sign-Off** (posting a permanent ADF audit comment to Jira), try **Custom Investigation Builder** to link existing Confluence pages, and query **LotLens Investigator** in Rovo Chat.
+4. Click **Request Proof (Create Jira Ticket)** to create a real linked & assigned Jira ticket whose live Jira status syncs automatically back to the proof card.
+5. Resolve `RUN-L1-PM` either by editing the real Confluence page directly and clicking **Re-analyze Live**, OR by clicking **Record Verified Lot** inline in LotLens (which updates the real Confluence page via v2 PUT, increments its version, and recalculates recall savings immediately).
+6. Record a human sign-off in **Decision Sign-Off** (posting a permanent ADF audit comment to Jira), click **Publish Official Audit & Quarantine Report to Confluence** to generate the compliance warehouse dossier, and query **LotLens Investigator** in Rovo Chat.

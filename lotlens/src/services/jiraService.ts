@@ -625,3 +625,88 @@ export async function postQualityDecisionAuditComment(params: {
   const data = (await resp.json()) as JiraCommentResponse;
   return data.id;
 }
+
+/**
+ * Fetches live Jira statuses for all linked verification tickets in parallel so proof cards
+ * always reflect real shop-floor progress (e.g., To Do -> In Progress -> Done).
+ */
+export async function fetchLiveVerificationTasks(
+  storedTasks: Record<string, VerificationTaskRef> | undefined
+): Promise<Record<string, VerificationTaskRef>> {
+  if (!storedTasks) {
+    return {};
+  }
+  const entries = Object.entries(storedTasks);
+  if (entries.length === 0) {
+    return {};
+  }
+
+  const refreshed = await Promise.all(
+    entries.map(async ([evidenceId, task]) => {
+      try {
+        const liveIssue = await getJiraIssue(task.issueKey);
+        return [
+          evidenceId,
+          {
+            ...task,
+            status: liveIssue.statusName ?? task.status ?? 'Open',
+            assigneeName: liveIssue.assignee?.displayName ?? task.assigneeName,
+            assigneeAccountId: liveIssue.assignee?.accountId ?? task.assigneeAccountId,
+          },
+        ] as const;
+      } catch {
+        return [evidenceId, task] as const;
+      }
+    })
+  );
+
+  return Object.fromEntries(refreshed);
+}
+
+/**
+ * Posts a concise structured ADF comment on the Jira incident linking directly to the
+ * published official Confluence Recall & Warehouse Quarantine Audit Report.
+ */
+export async function postAuditReportLinkComment(params: {
+  issueKey: string;
+  reportTitle: string;
+  reportUrl: string;
+  publishedByName: string;
+  investigation: InvestigationResult;
+}): Promise<string | undefined> {
+  const m = params.investigation.metrics;
+  const bodyAdf = {
+    version: 1,
+    type: 'doc',
+    content: [
+      buildAdfHeading('Official Recall & Quarantine Audit Report Published (Confluence)', 3),
+      buildAdfParagraph(
+        `Published by ${params.publishedByName} for ${params.investigation.factoryName} (${params.investigation.productName}, defective lot ${params.investigation.defectiveLotCode}).`
+      ),
+      buildAdfBulletList([
+        `Report Title: ${params.reportTitle}`,
+        `Scope Snapshot: ${m.confirmedBottles.toLocaleString('en-US')} confirmed (${fmtUsd(m.confirmedRecallCostUsd)}) · ${m.uncertainBottles.toLocaleString('en-US')} uncertain · ${m.clearedBottles.toLocaleString('en-US')} cleared (${fmtUsd(m.alreadySavedCostUsd)} saved)`,
+      ]),
+      buildAdfLinkParagraph('Open Official Confluence Audit Dossier', params.reportUrl),
+    ],
+  };
+
+  const resp = await api
+    .asUser()
+    .requestJira(route`/rest/api/3/issue/${params.issueKey}/comment`, {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ body: bodyAdf }),
+    });
+
+  if (!resp.ok) {
+    console.warn(`[LotLens] Failed to post audit report link comment on ${params.issueKey} (HTTP ${resp.status})`);
+    return undefined;
+  }
+
+  const data = (await resp.json()) as JiraCommentResponse;
+  return data.id;
+}
