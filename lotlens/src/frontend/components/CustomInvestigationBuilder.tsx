@@ -181,6 +181,10 @@ export const CustomInvestigationBuilder: React.FC<CustomInvestigationBuilderProp
     }
   }, [mode, csvText]);
 
+  const unclearCsvRuns = csvPreview?.ok
+    ? csvPreview.manifest.runs.filter((run) => run.isLotUnclear)
+    : [];
+
   const applyIndustryPreset = (preset: 'PHARMA' | 'BEVERAGE' | 'EV') => {
     if (preset === 'PHARMA') {
       setFactoryName('NordicBio Pharma — Plant #02 (Copenhagen)');
@@ -441,7 +445,7 @@ export const CustomInvestigationBuilder: React.FC<CustomInvestigationBuilderProp
 
           <Box xcss={xcss({ minWidth: '140px', flexGrow: 1 })}>
             <Stack space="space.050">
-              <Label labelFor="custom-clean-lot">Certified Clean Lot</Label>
+              <Label labelFor="custom-clean-lot">Certified Clean Lot(s), comma-separated</Label>
               <Textfield
                 id="custom-clean-lot"
                 value={cleanLotCode}
@@ -517,6 +521,15 @@ export const CustomInvestigationBuilder: React.FC<CustomInvestigationBuilderProp
                 value={csvText}
                 onChange={(e) => setCsvText(e.target.value)}
               />
+
+              {csvPreview && csvPreview.ok && unclearCsvRuns.length > 0 && (
+                <SectionMessage appearance="warning" title="Conflicting lot values">
+                  <Text size="small">
+                    These runs do not name one single lot, so they will stay on hold until verified:{' '}
+                    {unclearCsvRuns.map((run) => `${run.runCode} (${run.lotValue})`).join(', ')}.
+                  </Text>
+                </SectionMessage>
+              )}
 
               {csvPreview && csvPreview.ok ? (
                 <Inline space="space.100" alignBlock="center" shouldWrap>

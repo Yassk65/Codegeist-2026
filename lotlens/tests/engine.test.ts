@@ -2,15 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { analyzeInvestigation } from '../src/engine/analyzer';
 import {
   deriveEvidenceId,
-  normalizeLotCode,
   propagateGraph,
   topologicalSortDag,
 } from '../src/engine/propagator';
+import { normalizeLotCode, readLotText } from '../src/engine/lotEvidence';
 import { rankMissingEvidence, simulateSingleResolution } from '../src/engine/voiRanker';
 import {
   applyVerifiedLotToStorageHtml,
   buildOfficialAuditReportHtml,
-  extractLotCodeFromFieldValue,
   parseProductionRecordHtml,
 } from '../src/services/confluenceService';
 import {
@@ -370,7 +369,7 @@ describe('Confluence Storage Format Parser & Safety Edge Cases', () => {
     const missingFieldHtml = '<p>Empty page with no traceability fields</p>';
     expect(parseProductionRecordHtml(missingFieldHtml, 'Cap Lot').parseStatus).toBe('PARSE_ERROR');
 
-    expect(extractLotCodeFromFieldValue('[MISSING] - check floor binder')).toBeNull();
+    expect(readLotText('[MISSING] - check floor binder')).toEqual({ kind: 'MISSING' });
     expect(normalizeLotCode('  b17  ')).toBe('B17');
     expect(deriveEvidenceId('RUN-L1-PM')).toBe('EV-L1-PM');
   });

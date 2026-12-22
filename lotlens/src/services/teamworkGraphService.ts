@@ -558,6 +558,7 @@ export async function resolveOwnersAndTeamworkGraphContext(params: {
   rankedEvidence: RankedMissingEvidence[];
   recordsByNodeId: Record<string, ParsedConfluenceRecord>;
   cloudId?: string;
+  incidentIssue?: JiraIssueSummary;
 }): Promise<{
   ownersByEvidenceId: Record<string, OwnerInfo>;
   teamworkGraphContext: TeamworkGraphContext;
@@ -565,7 +566,7 @@ export async function resolveOwnersAndTeamworkGraphContext(params: {
   const { topology, rankedEvidence, recordsByNodeId, cloudId } = params;
 
   const [cachedIssue, cachedCurrentUser] = await Promise.all([
-    getJiraIssue(topology.incidentIssueKey).catch(() => undefined),
+    params.incidentIssue ?? getJiraIssue(topology.incidentIssueKey).catch(() => undefined),
     getCurrentJiraUser().catch(() => undefined),
   ]);
 

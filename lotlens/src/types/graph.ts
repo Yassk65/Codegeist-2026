@@ -60,6 +60,7 @@ export interface GraphEdge {
 export type RecordParseStatus =
   | 'PARSED_OK'
   | 'MISSING_VALUE'
+  | 'UNCLEAR_VALUE'
   | 'PAGE_UNREACHABLE'
   | 'PARSE_ERROR';
 
@@ -74,6 +75,8 @@ export interface ParsedConfluenceRecord {
   authorAccountId?: string;
   rawFields: Record<string, string>;
   resolvedLotCode: string | null;
+  /** What the log says when it does not name exactly one lot, e.g. "B16 / B17". */
+  unclearLotText?: string;
   isMissing: boolean;
   parseStatus: RecordParseStatus;
   parseWarning?: string;
@@ -217,9 +220,12 @@ export interface CounterfactualPalletImpact {
   destination?: string;
 }
 
+/** UNRESOLVED: the lot is neither defective nor certified clean, so it settles nothing. */
+export type LotOutcomeKind = 'DEFECTIVE' | 'CLEARED' | 'UNRESOLVED';
+
 export interface CounterfactualBranch {
   candidateLotCode: string;
-  outcomeKind: 'DEFECTIVE' | 'CLEARED';
+  outcomeKind: LotOutcomeKind;
   probability: number;
   resolvedBottles: number;
   newlyConfirmedBottles: number;
@@ -315,7 +321,7 @@ export interface SimulationResult {
   nodeId: string;
   nodeCode: string;
   candidateLotCode: string;
-  outcomeKind: 'DEFECTIVE' | 'CLEARED';
+  outcomeKind: LotOutcomeKind;
   baselineMetrics: ScopeMetrics;
   simulatedMetrics: ScopeMetrics;
   deltaConfirmedBottles: number;

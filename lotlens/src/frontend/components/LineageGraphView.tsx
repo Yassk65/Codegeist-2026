@@ -184,7 +184,9 @@ export const LineageGraphView: React.FC<LineageGraphViewProps> = ({
                       {ev.resolvedLotCode ? (
                         <Code>{ev.resolvedLotCode}</Code>
                       ) : (
-                        <Lozenge appearance="moved">[MISSING]</Lozenge>
+                        <Lozenge appearance="moved">
+                          {ev.record?.unclearLotText ? '[UNCLEAR]' : '[MISSING]'}
+                        </Lozenge>
                       )}
                     </Inline>
                     <Text size="small" color="color.text.subtle">

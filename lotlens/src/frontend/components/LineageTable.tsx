@@ -196,7 +196,9 @@ export const LineageTable: React.FC<LineageTableProps> = ({
           content: ev.resolvedLotCode ? (
             <Code>{ev.resolvedLotCode}</Code>
           ) : (
-            <Lozenge appearance="moved">[MISSING]</Lozenge>
+            <Lozenge appearance="moved">
+              {ev.record?.unclearLotText ? '[UNCLEAR]' : '[MISSING]'}
+            </Lozenge>
           ),
         },
         {

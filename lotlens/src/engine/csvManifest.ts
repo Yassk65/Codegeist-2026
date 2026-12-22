@@ -5,7 +5,14 @@ import {
   URGENCY_PRIORITY,
   UrgencyLevel,
 } from '../types/graph';
-import { normalizeLotCode } from './propagator';
+import {
+  buildLotReference,
+  classifyLot,
+  combineLotReadings,
+  LotReading,
+  parseLotCodeList,
+  readLotText,
+} from './lotEvidence';
 
 export interface CsvManifestRow {
   runCode: string;
@@ -23,6 +30,8 @@ export interface ParsedCsvRunSummary {
   totalQuantity: number;
   lotValue: string;
   isComplete: boolean;
+  /** True when the rows of this run disagree or do not name exactly one lot. */
+  isLotUnclear: boolean;
   operatorName: string;
   confluencePageId?: string;
   targetPallets: Array<{ palletCode: string; quantity: number }>;
@@ -57,6 +66,17 @@ function sanitizeCode(raw: string, fallbackPrefix: string, index: number): strin
     .replace(/^-+|-+$/g, '')
     .slice(0, 28);
   return cleaned || `${fallbackPrefix}-${index + 1}`;
+}
+
+function describeLotReading(reading: LotReading): string {
+  switch (reading.kind) {
+    case 'CODE':
+      return reading.code;
+    case 'UNCLEAR':
+      return reading.text;
+    default:
+      return '[MISSING]';
+  }
 }
 
 function parseUrgency(raw: string | undefined): UrgencyLevel {
@@ -156,6 +176,7 @@ export function parseBatchManifestCsv(csvText: string): ParsedBatchManifest {
   }
 
   const rows: CsvManifestRow[] = [];
+  const lotReadingsByRun = new Map<string, LotReading[]>();
   for (let i = 0; i < dataLines.length; i++) {
     const cells = splitDelimitedLine(dataLines[i], delimiter);
     if (cells.length < 3) {
@@ -177,9 +198,14 @@ export function parseBatchManifestCsv(csvText: string): ParsedBatchManifest {
 
     const destination = cells[3]?.trim() || 'Regional Distribution Hub';
     const urgency = parseUrgency(cells[4]);
-    const rawLot = cells[5]?.trim() || '[MISSING]';
-    const normalizedLot = normalizeLotCode(rawLot);
-    const lotValue = normalizedLot ?? '[MISSING]';
+    const rawLot = cells[5]?.trim() ?? '';
+    const lotReading = readLotText(rawLot);
+    const lotValue = describeLotReading(lotReading);
+    // ERP exports often fill the lot on the first row of a run only, so an empty cell says
+    // nothing. An explicit marker such as "[MISSING]" does count as evidence of a gap.
+    if (rawLot) {
+      lotReadingsByRun.set(runCode, [...(lotReadingsByRun.get(runCode) ?? []), lotReading]);
+    }
     const operatorName = cells[6]?.trim() || `${runCode} Shift Lead`;
     const confluencePageId = cells[7]?.trim() || undefined;
 
@@ -201,25 +227,22 @@ export function parseBatchManifestCsv(csvText: string): ParsedBatchManifest {
   for (const row of rows) {
     let run = runMap.get(row.runCode);
     if (!run) {
+      // All rows of a run must agree on the lot. If they do not, keep every value visible
+      // ("B16 / B17") so the run stays on hold instead of trusting whichever row came first.
+      const lotReading = combineLotReadings(lotReadingsByRun.get(row.runCode) ?? []);
       run = {
         runCode: row.runCode,
         totalQuantity: 0,
-        lotValue: row.lotValue,
-        isComplete: row.lotValue !== '[MISSING]',
+        lotValue: describeLotReading(lotReading),
+        isComplete: lotReading.kind === 'CODE',
+        isLotUnclear: lotReading.kind === 'UNCLEAR',
         operatorName: row.operatorName,
         confluencePageId: row.confluencePageId,
         targetPallets: [],
       };
       runMap.set(row.runCode, run);
-    } else {
-      // If any row specifies a real lot code or pageId for the same run, keep it
-      if (!run.isComplete && row.lotValue !== '[MISSING]') {
-        run.lotValue = row.lotValue;
-        run.isComplete = true;
-      }
-      if (!run.confluencePageId && row.confluencePageId) {
-        run.confluencePageId = row.confluencePageId;
-      }
+    } else if (!run.confluencePageId && row.confluencePageId) {
+      run.confluencePageId = row.confluencePageId;
     }
 
     run.totalQuantity += row.quantity;
@@ -304,6 +327,7 @@ export function buildCsvManifestTopology(params: {
   productName: string;
   supplierName: string;
   defectiveLotCode: string;
+  /** One certified clean lot, or several separated by commas. */
   cleanLotCode: string;
   fieldKey: string;
   unitRecallCostUsd: number;
@@ -314,7 +338,8 @@ export function buildCsvManifestTopology(params: {
 }): IncidentTopology {
   const now = new Date().toISOString();
   const defectCode = params.defectiveLotCode.trim().toUpperCase();
-  const cleanCode = params.cleanLotCode.trim().toUpperCase();
+  const cleanCodes = parseLotCodeList(params.cleanLotCode);
+  const lotReference = buildLotReference(defectCode, cleanCodes);
   const fieldKey = params.fieldKey.trim() || 'Cap Lot';
 
   const rawNodes: GraphNode[] = [
@@ -327,7 +352,7 @@ export function buildCsvManifestTopology(params: {
       unit: 'units',
       isDefectSource: true,
     },
-    {
+    ...cleanCodes.map((cleanCode): GraphNode => ({
       id: `RAW-${cleanCode}`,
       code: cleanCode,
       label: `${params.supplierName} — Lot ${cleanCode} (Certified Clean)`,
@@ -335,13 +360,13 @@ export function buildCsvManifestTopology(params: {
       quantity: params.manifest.totalUnits,
       unit: 'units',
       isClearedSource: true,
-    },
+    })),
   ];
 
   const runNodes: GraphNode[] = params.manifest.runs.map((run, idx) => {
     const linked = params.pagesByRunCode[run.runCode];
-    const priorProb =
-      run.lotValue === defectCode ? 1.0 : run.isComplete ? 0.0 : 0.5;
+    const verdict = classifyLot(run.lotValue, lotReference);
+    const priorProb = verdict === 'DEFECTIVE' ? 1.0 : verdict === 'CLEAN' ? 0.0 : 0.5;
 
     return {
       id: run.runCode,
@@ -356,7 +381,7 @@ export function buildCsvManifestTopology(params: {
       confluencePageTitle: linked?.title ?? `Production Log ${run.runCode}`,
       confluencePageUrl: linked?.url,
       expectedFieldKey: fieldKey,
-      candidateInputLots: [defectCode, cleanCode],
+      candidateInputLots: [defectCode, ...cleanCodes.slice(0, 1)],
       priorDefectProbability: priorProb,
       ownerHint: {
         role: 'Shift Production Lead',
@@ -402,7 +427,7 @@ export function buildCsvManifestTopology(params: {
     productName: params.productName,
     supplierName: params.supplierName,
     defectiveLotCode: defectCode,
-    clearedLotCodes: [cleanCode],
+    clearedLotCodes: cleanCodes,
     unitRecallCostUsd: params.unitRecallCostUsd,
     currency: 'USD',
     confluenceSpaceId: params.confluenceSpaceId,

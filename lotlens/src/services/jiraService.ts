@@ -107,7 +107,13 @@ interface JiraServerInfoResponse {
   baseUrl?: string;
 }
 
-let cachedServerBaseUrl: string | undefined;
+/** Jira answered that the issue does not exist or that the current user may not view it. */
+export class JiraIssueAccessError extends Error {
+  constructor(issueKey: string) {
+    super(`Jira issue ${issueKey} does not exist or you do not have permission to view it.`);
+    this.name = 'JiraIssueAccessError';
+  }
+}
 
 export function extractSiteOrigin(url?: string): string | undefined {
   if (!url) {
@@ -142,15 +148,14 @@ export function normalizeJiraIssueUrl(
 /**
  * Resolves the real customer-facing Atlassian Cloud site origin (e.g., https://lotlens.atlassian.net),
  * never returning Forge's internal https://api.atlassian.com gateway origin.
+ *
+ * Do not cache the result in a module-level variable: Forge reuses the same warm process for
+ * several customer sites, so one customer's address would end up in another customer's links.
  */
 export async function resolveSiteBaseUrl(preferredSiteUrl?: string): Promise<string | undefined> {
   const preferredOrigin = extractSiteOrigin(preferredSiteUrl);
   if (preferredOrigin) {
-    cachedServerBaseUrl = preferredOrigin;
     return preferredOrigin;
-  }
-  if (cachedServerBaseUrl) {
-    return cachedServerBaseUrl;
   }
   try {
     const resp = await api.asUser().requestJira(route`/rest/api/3/serverInfo`, {
@@ -158,11 +163,7 @@ export async function resolveSiteBaseUrl(preferredSiteUrl?: string): Promise<str
     });
     if (resp.ok) {
       const info = (await resp.json()) as JiraServerInfoResponse;
-      const origin = extractSiteOrigin(info.baseUrl);
-      if (origin) {
-        cachedServerBaseUrl = origin;
-        return origin;
-      }
+      return extractSiteOrigin(info.baseUrl);
     }
   } catch {
     // Non-fatal fallback
@@ -225,15 +226,12 @@ export function getDecisionLabel(decision: QualityDecisionType): string {
 }
 
 /**
- * Fetches the currently authenticated Jira user and extracts the Atlassian site base URL.
+ * Fetches the currently authenticated Jira user. Use resolveSiteBaseUrl for the site address.
  */
-export async function getCurrentJiraUser(preferredSiteUrl?: string): Promise<JiraUserSummary> {
-  const [response, resolvedSiteBase] = await Promise.all([
-    api.asUser().requestJira(route`/rest/api/3/myself`, {
-      headers: { Accept: 'application/json' },
-    }),
-    resolveSiteBaseUrl(preferredSiteUrl),
-  ]);
+export async function getCurrentJiraUser(): Promise<JiraUserSummary> {
+  const response = await api.asUser().requestJira(route`/rest/api/3/myself`, {
+    headers: { Accept: 'application/json' },
+  });
 
   if (!response.ok) {
     const errText = await response.text();
@@ -245,7 +243,7 @@ export async function getCurrentJiraUser(preferredSiteUrl?: string): Promise<Jir
     accountId: data.accountId,
     displayName: data.displayName,
     emailAddress: data.emailAddress,
-    siteBaseUrl: resolvedSiteBase ?? extractSiteOrigin(data.self),
+    siteBaseUrl: extractSiteOrigin(data.self),
   };
 }
 
@@ -271,7 +269,7 @@ export async function getJiraUserByAccountId(accountId: string): Promise<JiraUse
     accountId: data.accountId,
     displayName: data.displayName,
     emailAddress: data.emailAddress,
-    siteBaseUrl: extractSiteOrigin(data.self) ?? cachedServerBaseUrl,
+    siteBaseUrl: extractSiteOrigin(data.self),
   };
 }
 
@@ -311,6 +309,9 @@ export async function getJiraIssue(issueKey: string): Promise<JiraIssueSummary> 
       }
     );
 
+  if (response.status === 401 || response.status === 403 || response.status === 404) {
+    throw new JiraIssueAccessError(issueKey);
+  }
   if (!response.ok) {
     const errText = await response.text();
     throw new Error(`Unable to load Jira issue ${issueKey} (${response.status}): ${errText.slice(0, 200)}`);
@@ -326,8 +327,50 @@ export async function getJiraIssue(issueKey: string): Promise<JiraIssueSummary> 
     statusName: data.fields.status?.name,
     assignee: data.fields.assignee ?? undefined,
     reporter: data.fields.reporter ?? undefined,
-    siteBaseUrl: extractSiteOrigin(data.self) ?? cachedServerBaseUrl,
+    siteBaseUrl: extractSiteOrigin(data.self),
   };
+}
+
+/**
+ * Returns which of the given issues the current user may view, as upper-case keys.
+ * Jira silently leaves out issues hidden by project permissions or issue-level security.
+ */
+export async function listViewableIssueKeys(issueKeys: string[]): Promise<Set<string>> {
+  if (issueKeys.length === 0) {
+    return new Set();
+  }
+
+  // LotLens tracks at most 50 incidents, below the 100-issue limit of this endpoint
+  const response = await api.asUser().requestJira(route`/rest/api/3/issue/bulkfetch`, {
+    method: 'POST',
+    headers: {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ issueIdsOrKeys: issueKeys, fields: ['summary'] }),
+  });
+  if (response.ok) {
+    const data = (await response.json()) as { issues?: Array<{ key: string }> };
+    return new Set((data.issues ?? []).map((issue) => issue.key.toUpperCase()));
+  }
+
+  // Bulk endpoint unavailable: ask issue by issue. Only a clear "no access" answer hides an
+  // incident; any other failure is thrown so the caller never mistakes it for permission.
+  console.warn(`[LotLens] Jira bulkfetch returned HTTP ${response.status}; checking issues one by one`);
+  const viewable = await Promise.all(
+    issueKeys.map(async (key) => {
+      try {
+        await getJiraIssue(key);
+        return key.toUpperCase();
+      } catch (err) {
+        if (err instanceof JiraIssueAccessError) {
+          return null;
+        }
+        throw err;
+      }
+    })
+  );
+  return new Set(viewable.filter((key): key is string => key !== null));
 }
 
 /**
@@ -512,7 +555,7 @@ export async function createVerificationTaskIssue(params: {
     ),
     buildAdfBulletList([
       `Production Run: ${params.evidence.nodeCode} (${params.evidence.nodeLabel})`,
-      `Missing Field to Verify: ${params.evidence.fieldKey} (replace [MISSING] with the verified plant lot code)`,
+      `Missing Field to Verify: ${params.evidence.fieldKey} (replace the missing or unclear value with one verified plant lot code)`,
       `Expected Uncertainty Reduction: ${params.evidence.expectedResolvedBottles.toLocaleString('en-US')} expected bottles (up to ${params.evidence.maxResolvedBottles.toLocaleString('en-US')} btl) · Up to ${fmtUsd(params.evidence.maxAvoidableRecallCostUsd)} avoidable recall exposure`,
       `Dependent Pallets: ${params.evidence.affectedPalletCodes.join(', ') || 'None'} (max urgency: ${params.evidence.maxUrgency})`,
       `Identified Owner (${params.owner.source}): ${params.owner.displayName} — ${params.owner.rationale}`,
@@ -702,11 +745,9 @@ export async function fetchLiveVerificationTasks(
     return {};
   }
 
-  const resolvedOrigin = await resolveSiteBaseUrl(siteBaseUrl);
-
   const refreshed = await Promise.all(
     entries.map(async ([evidenceId, task]) => {
-      const healedUrl = normalizeJiraIssueUrl(task.issueKey, task.issueUrl, resolvedOrigin);
+      const healedUrl = normalizeJiraIssueUrl(task.issueKey, task.issueUrl, siteBaseUrl);
       try {
         const liveIssue = await getJiraIssue(task.issueKey);
         return [
