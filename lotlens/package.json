@@ -1,0 +1,31 @@
+{
+  "name": "lotlens",
+  "version": "1.0.0",
+  "description": "LotLens — Find the missing proof: Production quality traceability, Value of Information evidence ranking, Teamwork Graph ownership discovery, and Rovo Agent for Atlassian Forge (Codegeist 2026).",
+  "main": "src/index.ts",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "lint": "eslint \"src/**/*.{ts,tsx}\"",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "validate": "npm run typecheck && npm test && forge lint"
+  },
+  "devDependencies": {
+    "@types/node": "^25.5.0",
+    "@types/react": "^19.2.14",
+    "eslint": "^8.56.0",
+    "eslint-plugin-react-hooks": "^4.6.0",
+    "typescript": "^5.8.3",
+    "vitest": "^4.1.0"
+  },
+  "dependencies": {
+    "@forge/api": "^8.6.1",
+    "@forge/bridge": "7.5.1-next.6",
+    "@forge/kvs": "^2.1.5",
+    "@forge/react": "12.6.2-next.1",
+    "@forge/resolver": "2.0.2",
+    "react": "^18.2.0"
+  }
+}
